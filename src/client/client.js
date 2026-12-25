@@ -1,0 +1,2027 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-visual-workflow',
+  factory(require) {
+    const React = require('react')
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
+    const h = React.createElement
+
+    const NODE_W = 232
+    const NODE_H = 104
+    const PROJECT_STORAGE_KEY = 'dsh.visual-workflow.project'
+
+    const ZH = {
+      title: 'Workflow',
+      project: '项目',
+      workflows: '工作流',
+      newWorkflow: '新建工作流',
+      refresh: '刷新',
+      delete: '删除',
+      confirmDelete: '确认删除',
+      cancel: '取消',
+      save: '重试保存',
+      saved: '已保存',
+      saving: '保存中…',
+      dirty: '有未保存的修改',
+      unsaved: '未保存',
+      saveFailed: '未保存：{message}',
+      namePlaceholder: '工作流名称',
+      createAgent: '创建 Agent',
+      addAgent: '添加 Agent',
+      createAgentHint: '右键画布也可以创建',
+      agentConfig: 'Agent 配置',
+      close: '关闭',
+      name: '名称',
+      instruction: '指令',
+      instructionPlaceholder: '描述这个 Agent 的职责、输入和期望输出…',
+      model: '模型',
+      thinking: '思考等级',
+      thinkingDefault: '模型默认',
+      thinkingUnsupported: '该模型没有可配置的思考等级',
+      deleteAgent: '删除这个 Agent',
+      edgeConfig: '连线',
+      deleteEdge: '删除这条连线',
+      connectHint: '拖动到目标 Agent，或点击后再点击目标 Agent',
+      linkHint: '点击目标 Agent 完成连线，按 Esc 取消',
+      linkSelf: '不能把 Agent 连接到自身',
+      linkDuplicate: '这两个 Agent 已经连接',
+      linkCycle: '不能创建循环依赖',
+      canvasEmptyTitle: '画布是空的',
+      canvasEmptyHint: '点击右上角“创建 Agent”，或右键画布创建第一个 Agent。',
+      agentDefaultName: 'Agent {n}',
+      workflowDefaultName: '未命名工作流',
+      nodeCount: '{count} 个 Agent',
+      invalidWorkflow: '无效',
+      modelUnavailable: '当前模型不可用（{provider} / {model}）',
+      effortUnavailable: '当前等级不可用（{effort}）',
+      modelsLoading: '模型加载中…',
+      noModels: '当前没有可用模型',
+      instructionEmpty: '未填写指令',
+      loadFailed: '加载失败：{message}',
+      projectLoadFailed: '项目加载失败：{message}',
+      noProject: '没有可用项目',
+      noProjectHint: '请先在 DSH 中打开或创建一个工作区。',
+      noWorkflow: '还没有工作流',
+      noWorkflowHint: '点击“新建工作流”，或直接在画布右上角创建 Agent。',
+      resetView: '重置视图',
+      fixUnsavedFirst: '请先修正未保存的问题',
+      loading: '加载中…',
+      workflowListEmpty: '这个项目还没有 workflow',
+      workflowListEmptyHint: '新建一个，然后在画布上创建 Agent 并连接它们。',
+      edgeArrow: '→',
+    }
+
+    const EN = {
+      title: 'Workflow',
+      project: 'Project',
+      workflows: 'Workflows',
+      newWorkflow: 'New workflow',
+      refresh: 'Refresh',
+      delete: 'Delete',
+      confirmDelete: 'Confirm delete',
+      cancel: 'Cancel',
+      save: 'Retry save',
+      saved: 'Saved',
+      saving: 'Saving…',
+      dirty: 'Unsaved changes',
+      unsaved: 'Not saved',
+      saveFailed: 'Not saved: {message}',
+      namePlaceholder: 'Workflow name',
+      createAgent: 'Create Agent',
+      addAgent: 'Add Agent',
+      createAgentHint: 'Right-click the canvas to create one too',
+      agentConfig: 'Agent settings',
+      close: 'Close',
+      name: 'Name',
+      instruction: 'Instruction',
+      instructionPlaceholder: 'Describe this Agent’s role, inputs, and expected output…',
+      model: 'Model',
+      thinking: 'Thinking level',
+      thinkingDefault: 'Model default',
+      thinkingUnsupported: 'This model exposes no thinking-level options',
+      deleteAgent: 'Delete this Agent',
+      edgeConfig: 'Connection',
+      deleteEdge: 'Delete this connection',
+      connectHint: 'Drag to a target Agent, or click this port and then click a target Agent',
+      linkHint: 'Click a target Agent to connect. Press Esc to cancel.',
+      linkSelf: 'An Agent cannot connect to itself',
+      linkDuplicate: 'These Agents are already connected',
+      linkCycle: 'This would create a cycle',
+      canvasEmptyTitle: 'The canvas is empty',
+      canvasEmptyHint: 'Click “Create Agent” at the top right, or right-click the canvas.',
+      agentDefaultName: 'Agent {n}',
+      workflowDefaultName: 'Untitled workflow',
+      nodeCount: '{count} Agents',
+      invalidWorkflow: 'Invalid',
+      modelUnavailable: 'Current model unavailable ({provider} / {model})',
+      effortUnavailable: 'Current level unavailable ({effort})',
+      modelsLoading: 'Loading models…',
+      noModels: 'No models available',
+      instructionEmpty: 'No instruction yet',
+      loadFailed: 'Load failed: {message}',
+      projectLoadFailed: 'Project load failed: {message}',
+      noProject: 'No project available',
+      noProjectHint: 'Open or create a workspace in DSH first.',
+      noWorkflow: 'No workflows yet',
+      noWorkflowHint: 'Create a workflow, or create an Agent from the top-right of the canvas.',
+      resetView: 'Reset view',
+      fixUnsavedFirst: 'Fix the unsaved problems first',
+      loading: 'Loading…',
+      workflowListEmpty: 'This project has no workflows yet',
+      workflowListEmptyHint: 'Create one, then add and connect Agents on the canvas.',
+      edgeArrow: '→',
+    }
+
+    const CSS = `
+.wf-root{position:relative;display:flex;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:13px;line-height:1.45}
+.wf-root *{box-sizing:border-box}
+.wf-root button,.wf-root input,.wf-root select,.wf-root textarea{font:inherit}
+.wf-sidebar{width:224px;flex:0 0 224px;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border-right:1px solid var(--dsw-alias-border-l1)}
+.wf-side-head{padding:14px 12px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.wf-label{font-size:11px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-secondary)}
+.wf-side-title-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 4px}
+.wf-side-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.wf-select,.wf-input,.wf-textarea{width:100%;min-width:0;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);padding:7px 9px;outline:none;transition:border-color .15s,box-shadow .15s}
+.wf-select{height:34px;padding-top:0;padding-bottom:0}
+.wf-textarea{resize:vertical;min-height:128px;line-height:1.55}
+.wf-select:focus,.wf-input:focus,.wf-textarea:focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,transparent)}
+.wf-select:disabled{opacity:.55;cursor:not-allowed}
+.wf-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
+.wf-btn:hover{background:var(--dsw-alias-bg-layer-2)}
+.wf-btn-primary{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,var(--dsw-alias-bg-layer-1));font-weight:600}
+.wf-btn-primary:hover{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 25%,var(--dsw-alias-bg-layer-1))}
+.wf-btn-ghost{border-color:transparent;color:var(--dsw-alias-label-secondary)}
+.wf-btn-danger{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,var(--dsw-alias-border-l1));color:var(--dsw-alias-state-error-primary)}
+.wf-btn-danger:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent)}
+.wf-btn-xs{min-height:24px;padding:2px 7px;font-size:11px;border-radius:6px}
+.wf-btn-block{width:100%}
+.wf-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 28px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.wf-icon-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.wf-list{flex:1;min-height:0;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:4px}
+.wf-list-item{display:flex;align-items:center;gap:4px;min-height:42px;padding:6px 4px 6px 10px;border:1px solid transparent;border-radius:8px;cursor:pointer;outline:none}
+.wf-list-item:hover{background:var(--dsw-alias-bg-layer-2)}
+.wf-list-item:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-brand-primary) 35%,transparent)}
+.wf-list-item.is-active{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,var(--dsw-alias-bg-layer-1));border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 40%,var(--dsw-alias-border-l1))}
+.wf-list-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+.wf-list-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.wf-list-meta{font-size:10px;color:var(--dsw-alias-label-secondary)}
+.wf-list-meta.is-invalid{color:var(--dsw-alias-state-warn-primary)}
+.wf-list-delete{opacity:0}
+.wf-list-item:hover .wf-list-delete,.wf-list-item:focus-within .wf-list-delete{opacity:1}
+.wf-list-confirm{display:flex;align-items:center;gap:2px}
+.wf-side-foot{padding:8px;border-top:1px solid var(--dsw-alias-border-l1)}
+.wf-side-empty{padding:14px 6px;font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.55}
+.wf-main{flex:1;min-width:0;min-height:0;display:flex}
+.wf-workspace{flex:1;min-width:0;min-height:0;display:flex}
+.wf-canvas-wrap{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base)}
+.wf-canvas{position:absolute;inset:0;overflow:hidden;cursor:grab;background-image:radial-gradient(circle,color-mix(in srgb,var(--dsw-alias-border-l2) 62%,transparent) 1px,transparent 1px);touch-action:none;user-select:none}
+.wf-canvas:active{cursor:grabbing}
+.wf-world{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;will-change:transform}
+.wf-node{position:absolute;width:232px;height:104px;padding:11px 14px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 6px 20px color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);pointer-events:auto;cursor:grab;user-select:none;touch-action:none;transition:border-color .15s,box-shadow .15s}
+.wf-node:hover{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l2))}
+.wf-node.is-selected{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-brand-primary) 25%,transparent),0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 12%,transparent)}
+.wf-node.is-incomplete{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 65%,var(--dsw-alias-border-l2))}
+.wf-node:active{cursor:grabbing}
+.wf-node-head{display:flex;align-items:flex-start;gap:7px;min-width:0}
+.wf-node-dot{width:8px;height:8px;flex:0 0 8px;margin-top:5px;border-radius:50%;background:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 15%,transparent)}
+.wf-node.is-incomplete .wf-node-dot{background:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 15%,transparent)}
+.wf-node-titles{min-width:0;flex:1}
+.wf-node-name{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-node-sub{font-size:10px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
+.wf-node-body{margin-top:8px;font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:31px}
+.wf-node-body.is-empty{color:var(--dsw-alias-state-warn-primary);font-style:italic}
+.wf-port{position:absolute;top:50%;width:14px;height:14px;margin-top:-7px;border:2px solid var(--dsw-alias-border-l2);border-radius:50%;background:var(--dsw-alias-bg-layer-1);z-index:3;transition:transform .12s,border-color .12s,background .12s}
+.wf-port-in{left:-8px}
+.wf-port-out{right:-8px;cursor:crosshair}
+.wf-port-out:hover,.wf-port-out.is-pending{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 22%,var(--dsw-alias-bg-layer-1));transform:scale(1.25)}
+.wf-port-out.is-pending{background:var(--dsw-alias-brand-primary)}
+.wf-edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.wf-edge{fill:none;stroke:var(--dsw-alias-border-l2);stroke-width:2;stroke-linecap:round}
+.wf-edge.is-selected{stroke:var(--dsw-alias-brand-primary);stroke-width:2.5}
+.wf-edge-pending{stroke:var(--dsw-alias-brand-primary);stroke-width:2;stroke-dasharray:6 5}
+.wf-edge-hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:pointer}
+.wf-edge-arrow{fill:var(--dsw-alias-border-l2)}
+.wf-edge-arrow.is-selected{fill:var(--dsw-alias-brand-primary)}
+.wf-toolbar{position:absolute;top:12px;left:12px;z-index:20;display:flex;align-items:center;gap:6px;max-width:calc(100% - 206px);padding:5px 7px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 93%,transparent);box-shadow:0 6px 18px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.wf-workflow-name{min-width:110px;max-width:240px;flex:1;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-weight:600;padding:4px 6px;outline:none}
+.wf-workflow-name:hover{border-color:var(--dsw-alias-border-l1)}
+.wf-workflow-name:focus{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-base)}
+.wf-save{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:210px;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-save-dot{width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary)}
+.wf-save.is-saved .wf-save-dot{background:var(--dsw-alias-state-success-primary)}
+.wf-save.is-saving .wf-save-dot{background:var(--dsw-alias-state-warn-primary)}
+.wf-save.is-dirty .wf-save-dot{background:var(--dsw-alias-state-warn-primary)}
+.wf-save.is-error{color:var(--dsw-alias-state-error-primary)}
+.wf-save.is-error .wf-save-dot{background:var(--dsw-alias-state-error-primary)}
+.wf-float{position:absolute;top:12px;right:12px;z-index:20;width:176px;padding:10px;display:flex;flex-direction:column;gap:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 93%,transparent);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.wf-float-title{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);letter-spacing:.03em}
+.wf-float-hint{font-size:10px;color:var(--dsw-alias-label-secondary);text-align:center;line-height:1.4}
+.wf-empty-canvas{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px;text-align:center;pointer-events:none;color:var(--dsw-alias-label-secondary)}
+.wf-empty-canvas h3{margin:0;font-size:16px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.wf-empty-canvas p{margin:0;max-width:360px;font-size:12px;line-height:1.6}
+.wf-link-hint{position:absolute;top:66px;left:50%;transform:translateX(-50%);z-index:18;padding:6px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1));border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,var(--dsw-alias-bg-layer-1));font-size:11px;color:var(--dsw-alias-label-primary);white-space:nowrap;box-shadow:0 4px 14px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);pointer-events:none}
+.wf-inspector{width:320px;flex:0 0 320px;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l1)}
+.wf-inspector-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 10px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.wf-inspector-title{font-size:13px;font-weight:600}
+.wf-inspector-body{flex:1;min-height:0;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:14px}
+.wf-field{display:flex;flex-direction:column;gap:5px}
+.wf-field-label{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.wf-field-hint{font-size:10px;color:var(--dsw-alias-label-secondary);line-height:1.45}
+.wf-inspector-foot{padding:12px 16px 14px;border-top:1px solid var(--dsw-alias-border-l1)}
+.wf-inspector-foot .wf-btn{width:100%}
+.wf-edge-summary{padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-base);font-size:12px;line-height:1.6;word-break:break-word}
+.wf-empty-main,.wf-empty-page{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:32px;text-align:center;color:var(--dsw-alias-label-secondary)}
+.wf-empty-main h2,.wf-empty-page h2{margin:0;font-size:18px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.wf-empty-main p,.wf-empty-page p{margin:0;max-width:380px;font-size:12px;line-height:1.6}
+.wf-empty-actions{display:flex;align-items:center;gap:8px;margin-top:4px}
+.wf-context-backdrop{position:fixed;inset:0;z-index:1000}
+.wf-context-menu{position:fixed;z-index:1001;min-width:190px;padding:4px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-overlay);box-shadow:0 12px 32px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent)}
+.wf-context-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;font-size:12px}
+.wf-context-item:hover{background:var(--dsw-alias-bg-layer-2)}
+.wf-context-item.is-danger{color:var(--dsw-alias-state-error-primary)}
+.wf-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:30;max-width:min(520px,calc(100% - 32px));padding:8px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.45;text-align:center;box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent);pointer-events:none}
+.wf-toast.is-error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,var(--dsw-alias-border-l1));color:var(--dsw-alias-state-error-primary)}
+.wf-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+`
+
+    function shortId() {
+      try {
+        if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+          return globalThis.crypto.randomUUID().slice(0, 8)
+        }
+      } catch {
+        // Fall back to a random suffix below.
+      }
+      return Math.random().toString(36).slice(2, 10)
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value))
+    }
+
+    function basename(input) {
+      const parts = String(input || '').split(/[\\/]/).filter(Boolean)
+      return parts.length > 0 ? parts[parts.length - 1] : String(input || '')
+    }
+
+    function cloneWorkflowForSave(workflow) {
+      return {
+        version: 1,
+        id: workflow.id,
+        name: workflow.name,
+        description: workflow.description || '',
+        nodes: (workflow.nodes || []).map(node => ({
+          id: node.id,
+          name: node.name,
+          instruction: node.instruction,
+          provider: node.provider,
+          model: node.model,
+          reasoningEffort: node.reasoningEffort || null,
+          position: { x: node.position.x, y: node.position.y },
+        })),
+        edges: (workflow.edges || []).map(edge => ({
+          id: edge.id,
+          source: edge.source,
+          target: edge.target,
+        })),
+        viewport: {
+          x: workflow.viewport?.x ?? 0,
+          y: workflow.viewport?.y ?? 0,
+          zoom: workflow.viewport?.zoom ?? 1,
+        },
+        createdAt: workflow.createdAt || null,
+        updatedAt: workflow.updatedAt || null,
+        fileName: workflow.fileName || null,
+      }
+    }
+
+    function validateWorkflowClient(workflow) {
+      const errors = []
+      if (!workflow || typeof workflow !== 'object') return { ok: false, errors: ['workflow 数据无效'] }
+      if (!String(workflow.name || '').trim()) errors.push('工作流名称不能为空')
+      const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : []
+      const edges = Array.isArray(workflow.edges) ? workflow.edges : []
+      const ids = new Set()
+      for (let index = 0; index < nodes.length; index += 1) {
+        const node = nodes[index]
+        const label = String(node.name || node.id || `第 ${index + 1} 个节点`).trim()
+        if (!node.id) errors.push(`节点「${label}」缺少 ID`)
+        else if (ids.has(node.id)) errors.push(`节点 ID 重复：${node.id}`)
+        else ids.add(node.id)
+        if (!String(node.name || '').trim()) errors.push(`节点「${label}」缺少名称`)
+        if (!String(node.instruction || '').trim()) errors.push(`节点「${label}」缺少指令`)
+        if (!node.provider) errors.push(`节点「${label}」缺少模型供应商`)
+        if (!node.model) errors.push(`节点「${label}」缺少模型`)
+        if (!node.position || !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) {
+          errors.push(`节点「${label}」缺少有效坐标`)
+        }
+      }
+      const seenEdges = new Set()
+      const adjacency = new Map([...ids].map(id => [id, []]))
+      const indegree = new Map([...ids].map(id => [id, 0]))
+      for (let index = 0; index < edges.length; index += 1) {
+        const edge = edges[index]
+        const label = edge.id || `第 ${index + 1} 条连线`
+        if (!edge.source || !edge.target) {
+          errors.push(`连线「${label}」缺少起点或终点`)
+          continue
+        }
+        if (!ids.has(edge.source)) errors.push(`连线「${label}」的起点节点不存在`)
+        if (!ids.has(edge.target)) errors.push(`连线「${label}」的终点节点不存在`)
+        if (edge.source === edge.target) errors.push('不能把 Agent 连接到自身')
+        const key = `${edge.source}\u0000${edge.target}`
+        if (seenEdges.has(key)) errors.push('同一对节点之间不能重复连线')
+        seenEdges.add(key)
+        if (adjacency.has(edge.source) && adjacency.has(edge.target) && edge.source !== edge.target) {
+          adjacency.get(edge.source).push(edge.target)
+          indegree.set(edge.target, (indegree.get(edge.target) || 0) + 1)
+        }
+      }
+      const queue = []
+      for (const [id, count] of indegree) if (count === 0) queue.push(id)
+      let visited = 0
+      while (queue.length > 0) {
+        const id = queue.shift()
+        visited += 1
+        for (const target of adjacency.get(id) || []) {
+          const next = (indegree.get(target) || 0) - 1
+          indegree.set(target, next)
+          if (next === 0) queue.push(target)
+        }
+      }
+      if (visited !== ids.size) errors.push('工作流存在循环依赖，不能有环')
+      return { ok: errors.length === 0, errors }
+    }
+
+    function wouldCreateCycle(workflow, sourceId, targetId) {
+      const seen = new Set()
+      const stack = [targetId]
+      while (stack.length > 0) {
+        const id = stack.pop()
+        if (id === sourceId) return true
+        if (seen.has(id)) continue
+        seen.add(id)
+        for (const edge of workflow.edges || []) {
+          if (edge.source === id) stack.push(edge.target)
+        }
+      }
+      return false
+    }
+
+    function isNodeComplete(node) {
+      return Boolean(
+        node
+        && String(node.name || '').trim()
+        && String(node.instruction || '').trim()
+        && node.provider
+        && node.model,
+      )
+    }
+
+    async function apiRequest(path, options = {}) {
+      const response = await fetch(`api/workflow/${path}`, {
+        credentials: 'same-origin',
+        ...options,
+      })
+      const raw = await response.text()
+      let data = null
+      try {
+        data = raw ? JSON.parse(raw) : null
+      } catch {
+        throw new Error(`HTTP ${response.status}: ${raw.slice(0, 160)}`)
+      }
+      if (!response.ok) {
+        const message = data?.errors?.[0] || data?.error || `HTTP ${response.status}`
+        const error = new Error(message)
+        error.status = response.status
+        error.data = data
+        throw error
+      }
+      return data
+    }
+
+    function apiGet(path) {
+      return apiRequest(path, { method: 'GET', headers: { accept: 'application/json' } })
+    }
+
+    function apiPost(path, body) {
+      return apiRequest(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(body),
+      })
+    }
+
+    function Svg({ size = 16, children, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        className,
+        'aria-hidden': 'true',
+      }, children)
+    }
+
+    function WorkflowIcon({ size = 18 }) {
+      return h(Svg, { size }, [
+        h('rect', { key: 'a', x: 2.5, y: 4, width: 6, height: 6, rx: 1.6 }),
+        h('rect', { key: 'b', x: 15.5, y: 3, width: 6, height: 6, rx: 1.6 }),
+        h('rect', { key: 'c', x: 15.5, y: 15, width: 6, height: 6, rx: 1.6 }),
+        h('path', { key: 'd', d: 'M8.5 7h3.2c1.6 0 2.3.8 2.3 2.3V17c0 1 .6 1.5 1.5 1.5' }),
+        h('path', { key: 'e', d: 'M8.5 7h7' }),
+      ])
+    }
+
+    function PlusIcon({ size = 16 }) {
+      return h(Svg, { size }, [h('path', { key: 'p', d: 'M12 5v14M5 12h14' })])
+    }
+
+    function TrashIcon({ size = 15 }) {
+      return h(Svg, { size }, [
+        h('path', { key: 'a', d: 'M4 7h16M9 7V4.5h6V7M7 7l.8 12h8.4L17 7M10 11v4M14 11v4' }),
+      ])
+    }
+
+    function CloseIcon({ size = 16 }) {
+      return h(Svg, { size }, [h('path', { key: 'x', d: 'M6 6l12 12M18 6L6 18' })])
+    }
+
+    function RefreshIcon({ size = 15 }) {
+      return h(Svg, { size }, [
+        h('path', { key: 'a', d: 'M20 7v5h-5M4 17v-5h5' }),
+        h('path', { key: 'b', d: 'M6.2 8.3A7 7 0 0118.7 10M17.8 15.7A7 7 0 015.3 14' }),
+      ])
+    }
+
+    function FitIcon({ size = 15 }) {
+      return h(Svg, { size }, [
+        h('path', { key: 'a', d: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5' }),
+      ])
+    }
+
+    function edgeGeometry(source, target) {
+      const sx = source.position.x + NODE_W
+      const sy = source.position.y + NODE_H / 2
+      const tx = target.position.x
+      const ty = target.position.y + NODE_H / 2
+      const bend = Math.max(46, Math.abs(tx - sx) * 0.5)
+      return {
+        sx,
+        sy,
+        tx,
+        ty,
+        d: `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`,
+      }
+    }
+
+    function WorkflowPage(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => key
+      const tRef = useRef(t)
+      tRef.current = t
+
+      const storeRef = useRef(null)
+      if (!storeRef.current) {
+        storeRef.current = {
+          projectPath: null,
+          projectTouched: false,
+          workflows: [],
+          selectedId: null,
+          selectedNodeId: null,
+          selectedEdgeId: null,
+          models: { providers: [], defaultSelection: null, loading: true, error: null, errors: [], warnings: [] },
+          loadingProject: false,
+          projectError: null,
+          saveStatus: { status: 'idle', message: '' },
+          contextMenu: null,
+          pendingLink: null,
+          toast: null,
+          confirmDeleteId: null,
+          projects: [],
+          sessionById: {},
+          sessionIds: [],
+        }
+      }
+      const s = storeRef.current
+      const [, setTick] = useState(0)
+      const bump = useCallback(() => setTick(value => value + 1), [])
+
+      const workspaceItems = typeof props.useWorkspaces === 'function'
+        ? props.useWorkspaces(state => state.items)
+        : []
+      const sessionById = typeof props.useSessions === 'function'
+        ? props.useSessions(state => state.byId)
+        : {}
+      const sessionIds = typeof props.useSessions === 'function'
+        ? props.useSessions(state => state.ids)
+        : []
+
+      const projects = useMemo(() => {
+        const map = new Map()
+        for (const workspace of workspaceItems || []) {
+          if (!workspace || !workspace.path) continue
+          map.set(workspace.path, {
+            path: workspace.path,
+            title: workspace.title || basename(workspace.path),
+            updatedAt: workspace.updatedAt || '',
+          })
+        }
+        for (const id of sessionIds || []) {
+          const session = sessionById?.[id]
+          if (!session || session.origin === 'subagent' || !session.cwd) continue
+          if (!map.has(session.cwd)) {
+            map.set(session.cwd, {
+              path: session.cwd,
+              title: basename(session.cwd),
+              updatedAt: new Date(session.updatedAt || 0).toISOString(),
+            })
+          }
+        }
+        return [...map.values()].sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
+      }, [workspaceItems, sessionById, sessionIds])
+
+      s.projects = projects
+      s.sessionById = sessionById || {}
+      s.sessionIds = sessionIds || []
+      const projectsSignature = projects.map(project => project.path).join('|')
+      const sessionsSignature = (sessionIds || [])
+        .map(id => `${id}:${sessionById?.[id]?.updatedAt || 0}:${sessionById?.[id]?.cwd || ''}`)
+        .join('|')
+
+      const canvasRef = useRef(null)
+      const wheelCleanupRef = useRef(null)
+      const instructionRef = useRef(null)
+      const dragRef = useRef(null)
+      const saveTimersRef = useRef(new Map())
+      const saveInFlightRef = useRef(new Map())
+      const dirtyIdsRef = useRef(new Set())
+      const toastTimerRef = useRef(null)
+
+      const currentWorkflow = useCallback(() => {
+        const state = storeRef.current
+        return state.workflows.find(workflow => workflow.id === state.selectedId) || null
+      }, [])
+
+      const showToast = useCallback((message, tone = 'info') => {
+        const state = storeRef.current
+        state.toast = { message, tone }
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        toastTimerRef.current = setTimeout(() => {
+          storeRef.current.toast = null
+          bump()
+        }, 2800)
+        bump()
+      }, [bump])
+
+      const clearAllSaveTimers = useCallback(() => {
+        for (const timer of saveTimersRef.current.values()) clearTimeout(timer)
+        saveTimersRef.current.clear()
+      }, [])
+
+      const clientToWorld = useCallback((clientX, clientY) => {
+        const el = canvasRef.current
+        const state = storeRef.current
+        const workflow = currentWorkflow()
+        const viewport = workflow?.viewport || { x: 0, y: 0, zoom: 1 }
+        if (!el) return { x: 0, y: 0 }
+        const rect = el.getBoundingClientRect()
+        return {
+          x: (clientX - rect.left - viewport.x) / viewport.zoom,
+          y: (clientY - rect.top - viewport.y) / viewport.zoom,
+        }
+      }, [currentWorkflow])
+
+      const scheduleSave = useCallback((workflowId) => {
+        const previous = saveTimersRef.current.get(workflowId)
+        if (previous) clearTimeout(previous)
+        const timer = setTimeout(() => {
+          saveTimersRef.current.delete(workflowId)
+          void flushSave(workflowId)
+        }, 500)
+        saveTimersRef.current.set(workflowId, timer)
+      }, [])
+
+      const markDirty = useCallback((workflowId) => {
+        const state = storeRef.current
+        dirtyIdsRef.current.add(workflowId)
+        const workflow = state.workflows.find(item => item.id === workflowId)
+        if (workflow && state.selectedId === workflowId) {
+          const validation = validateWorkflowClient(workflow)
+          state.saveStatus = validation.ok
+            ? { status: 'dirty', message: '' }
+            : { status: 'error', message: validation.errors[0] || tRef.current('unsaved') }
+        }
+        scheduleSave(workflowId)
+      }, [scheduleSave])
+
+      async function flushSave(workflowId) {
+        if (saveInFlightRef.current.has(workflowId)) {
+          await saveInFlightRef.current.get(workflowId)
+          if (dirtyIdsRef.current.has(workflowId)) return flushSave(workflowId)
+          return
+        }
+        const state = storeRef.current
+        const workflow = state.workflows.find(item => item.id === workflowId)
+        if (!workflow) {
+          dirtyIdsRef.current.delete(workflowId)
+          return
+        }
+        if (!dirtyIdsRef.current.has(workflowId)) return
+        const project = state.projectPath
+        if (!project) return
+        const snapshot = cloneWorkflowForSave(workflow)
+        const validation = validateWorkflowClient(snapshot)
+        if (!validation.ok) {
+          if (state.selectedId === workflowId) {
+            state.saveStatus = { status: 'error', message: validation.errors[0] || tRef.current('unsaved') }
+            bump()
+          }
+          return
+        }
+        dirtyIdsRef.current.delete(workflowId)
+        if (state.selectedId === workflowId) {
+          state.saveStatus = { status: 'saving', message: '' }
+          bump()
+        }
+        const task = (async () => {
+          try {
+            const result = await apiPost('save', { project, workflow: snapshot })
+            const current = storeRef.current
+            const index = current.workflows.findIndex(item => item.id === workflowId)
+            if (index >= 0) {
+              const list = current.workflows.slice()
+              list[index] = {
+                ...list[index],
+                fileName: result.fileName,
+                createdAt: result.workflow?.createdAt ?? list[index].createdAt,
+                updatedAt: result.workflow?.updatedAt ?? list[index].updatedAt,
+              }
+              current.workflows = list
+            }
+            if (dirtyIdsRef.current.has(workflowId)) {
+              if (current.selectedId === workflowId) current.saveStatus = { status: 'dirty', message: '' }
+              bump()
+              scheduleSave(workflowId)
+            } else if (current.selectedId === workflowId) {
+              current.saveStatus = { status: 'saved', message: '' }
+              bump()
+            }
+          } catch (error) {
+            dirtyIdsRef.current.add(workflowId)
+            const current = storeRef.current
+            if (current.selectedId === workflowId) {
+              current.saveStatus = { status: 'error', message: error?.message || String(error) }
+              bump()
+            }
+          } finally {
+            saveInFlightRef.current.delete(workflowId)
+          }
+        })()
+        saveInFlightRef.current.set(workflowId, task)
+        await task
+      }
+
+      async function flushAllDirty() {
+        for (const id of [...dirtyIdsRef.current]) await flushSave(id)
+      }
+
+      function updateWorkflow(workflowId, updater) {
+        const state = storeRef.current
+        const index = state.workflows.findIndex(item => item.id === workflowId)
+        if (index < 0) return null
+        const next = updater(state.workflows[index])
+        const validation = validateWorkflowClient(next)
+        next.valid = validation.ok
+        next.errors = validation.errors
+        const list = state.workflows.slice()
+        list[index] = next
+        state.workflows = list
+        markDirty(workflowId)
+        bump()
+        return next
+      }
+
+      function defaultNodeSelection() {
+        const models = storeRef.current.models
+        const selected = models.defaultSelection
+        if (selected) {
+          const provider = models.providers.find(item => item.id === selected.provider)
+          const model = provider?.models.find(item => item.id === selected.model)
+          if (provider && model) {
+            return {
+              provider: provider.id,
+              model: model.id,
+              reasoningEffort: selected.reasoningEffort || null,
+            }
+          }
+        }
+        for (const provider of models.providers || []) {
+          if (provider.models && provider.models.length > 0) {
+            return { provider: provider.id, model: provider.models[0].id, reasoningEffort: null }
+          }
+        }
+        return { provider: '', model: '', reasoningEffort: null }
+      }
+
+      function addEmptyWorkflow() {
+        const state = storeRef.current
+        if (!state.projectPath) {
+          showToast(tRef.current('noProject'), 'error')
+          return null
+        }
+        const names = new Set(state.workflows.map(workflow => workflow.name))
+        const base = tRef.current('workflowDefaultName')
+        let name = base
+        let index = 2
+        while (names.has(name)) {
+          name = `${base} ${index}`
+          index += 1
+        }
+        const now = new Date().toISOString()
+        const workflow = {
+          version: 1,
+          id: `wf-${shortId()}`,
+          name,
+          description: '',
+          nodes: [],
+          edges: [],
+          viewport: { x: 80, y: 80, zoom: 1 },
+          createdAt: now,
+          updatedAt: now,
+          fileName: null,
+          valid: true,
+          errors: [],
+        }
+        state.workflows = [...state.workflows, workflow]
+        state.selectedId = workflow.id
+        state.selectedNodeId = null
+        state.selectedEdgeId = null
+        state.pendingLink = null
+        state.contextMenu = null
+        state.saveStatus = { status: 'dirty', message: '' }
+        dirtyIdsRef.current.add(workflow.id)
+        scheduleSave(workflow.id)
+        bump()
+        return workflow
+      }
+
+      function newWorkflow() {
+        return addEmptyWorkflow()
+      }
+
+      function ensureWorkflow() {
+        const existing = currentWorkflow()
+        if (existing) return existing
+        return addEmptyWorkflow()
+      }
+
+      function createNodeAt(worldX, worldY) {
+        const state = storeRef.current
+        const workflow = ensureWorkflow()
+        if (!workflow) return
+        const names = new Set(workflow.nodes.map(node => node.name))
+        let index = 1
+        let name = tRef.current('agentDefaultName', { n: index })
+        while (names.has(name)) {
+          index += 1
+          name = tRef.current('agentDefaultName', { n: index })
+        }
+        const selection = defaultNodeSelection()
+        const node = {
+          id: `node-${shortId()}`,
+          name,
+          instruction: '',
+          provider: selection.provider,
+          model: selection.model,
+          reasoningEffort: selection.reasoningEffort || null,
+          position: { x: Math.round(worldX), y: Math.round(worldY) },
+        }
+        updateWorkflow(workflow.id, current => ({ ...current, nodes: [...current.nodes, node] }))
+        state.selectedNodeId = node.id
+        state.selectedEdgeId = null
+        state.pendingLink = null
+        state.contextMenu = null
+        bump()
+        setTimeout(() => {
+          try {
+            if (instructionRef.current) instructionRef.current.focus()
+          } catch {
+            // Focus is best effort.
+          }
+        }, 0)
+      }
+
+      function createNodeAtCenter() {
+        const state = storeRef.current
+        const workflow = ensureWorkflow()
+        if (!workflow) return
+        const el = canvasRef.current
+        const viewport = workflow.viewport || { x: 0, y: 0, zoom: 1 }
+        let worldX = 160
+        let worldY = 140
+        if (el) {
+          const rect = el.getBoundingClientRect()
+          worldX = (rect.width / 2 - viewport.x) / viewport.zoom - NODE_W / 2
+          worldY = (rect.height / 2 - viewport.y) / viewport.zoom - NODE_H / 2
+        }
+        const offset = (workflow.nodes.length % 5) * 22
+        createNodeAt(worldX + offset, worldY + offset)
+      }
+
+      function setWorkflowName(name) {
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        updateWorkflow(workflow.id, current => ({ ...current, name }))
+      }
+
+      function setNodeField(nodeId, field, value) {
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        updateWorkflow(workflow.id, current => ({
+          ...current,
+          nodes: current.nodes.map(node => (node.id === nodeId ? { ...node, [field]: value } : node)),
+        }))
+      }
+
+      function setNodeModel(nodeId, providerId, modelId) {
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        const provider = storeRef.current.models.providers.find(item => item.id === providerId)
+        const model = provider?.models.find(item => item.id === modelId)
+        updateWorkflow(workflow.id, current => ({
+          ...current,
+          nodes: current.nodes.map(node => {
+            if (node.id !== nodeId) return node
+            const keepEffort = node.reasoningEffort
+              && model?.reasoningEfforts?.some(effort => effort.id === node.reasoningEffort)
+            return {
+              ...node,
+              provider: providerId,
+              model: modelId,
+              reasoningEffort: keepEffort ? node.reasoningEffort : null,
+            }
+          }),
+        }))
+      }
+
+      function setNodeEffort(nodeId, effort) {
+        setNodeField(nodeId, 'reasoningEffort', effort || null)
+      }
+
+      function deleteNode(nodeId) {
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        const state = storeRef.current
+        updateWorkflow(workflow.id, current => ({
+          ...current,
+          nodes: current.nodes.filter(node => node.id !== nodeId),
+          edges: current.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId),
+        }))
+        if (state.selectedNodeId === nodeId) state.selectedNodeId = null
+        if (state.selectedEdgeId && !workflow.edges.some(edge => edge.id === state.selectedEdgeId && edge.source !== nodeId && edge.target !== nodeId)) {
+          state.selectedEdgeId = null
+        }
+        state.contextMenu = null
+        state.pendingLink = null
+        bump()
+      }
+
+      function deleteEdge(edgeId) {
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        const state = storeRef.current
+        updateWorkflow(workflow.id, current => ({
+          ...current,
+          edges: current.edges.filter(edge => edge.id !== edgeId),
+        }))
+        if (state.selectedEdgeId === edgeId) state.selectedEdgeId = null
+        state.contextMenu = null
+        bump()
+      }
+
+      function addEdge(sourceId, targetId) {
+        const workflow = currentWorkflow()
+        if (!workflow) return false
+        const state = storeRef.current
+        if (sourceId === targetId) {
+          showToast(tRef.current('linkSelf'), 'error')
+          state.pendingLink = null
+          bump()
+          return false
+        }
+        if (workflow.edges.some(edge => edge.source === sourceId && edge.target === targetId)) {
+          showToast(tRef.current('linkDuplicate'), 'error')
+          state.pendingLink = null
+          bump()
+          return false
+        }
+        if (wouldCreateCycle(workflow, sourceId, targetId)) {
+          showToast(tRef.current('linkCycle'), 'error')
+          state.pendingLink = null
+          bump()
+          return false
+        }
+        const edge = { id: `edge-${shortId()}`, source: sourceId, target: targetId }
+        updateWorkflow(workflow.id, current => ({ ...current, edges: [...current.edges, edge] }))
+        state.pendingLink = null
+        state.selectedNodeId = targetId
+        state.selectedEdgeId = null
+        state.contextMenu = null
+        bump()
+        return true
+      }
+
+      function updateNodePosition(workflowId, nodeId, x, y) {
+        updateWorkflow(workflowId, current => ({
+          ...current,
+          nodes: current.nodes.map(node => (node.id === nodeId ? { ...node, position: { x, y } } : node)),
+        }))
+      }
+
+      function updateViewport(workflowId, viewport) {
+        updateWorkflow(workflowId, current => ({ ...current, viewport }))
+      }
+
+      function resetView() {
+        const workflow = currentWorkflow()
+        const el = canvasRef.current
+        if (!workflow || !el) return
+        const rect = el.getBoundingClientRect()
+        if (workflow.nodes.length === 0) {
+          updateViewport(workflow.id, { x: 80, y: 80, zoom: 1 })
+          return
+        }
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (const node of workflow.nodes) {
+          minX = Math.min(minX, node.position.x)
+          minY = Math.min(minY, node.position.y)
+          maxX = Math.max(maxX, node.position.x + NODE_W)
+          maxY = Math.max(maxY, node.position.y + NODE_H)
+        }
+        const width = Math.max(1, maxX - minX)
+        const height = Math.max(1, maxY - minY)
+        const padding = 72
+        const zoom = clamp(Math.min((rect.width - padding * 2) / width, (rect.height - padding * 2) / height), 0.4, 1.2)
+        const x = (rect.width - width * zoom) / 2 - minX * zoom
+        const y = (rect.height - height * zoom) / 2 - minY * zoom
+        updateViewport(workflow.id, { x, y, zoom })
+      }
+
+      async function loadModels(project) {
+        const state = storeRef.current
+        state.models = { ...state.models, loading: true, error: null }
+        bump()
+        try {
+          const query = project ? `?path=${encodeURIComponent(project)}` : ''
+          const result = await apiGet(`models${query}`)
+          state.models = {
+            providers: result.providers || [],
+            defaultSelection: result.defaultSelection || null,
+            loading: false,
+            error: null,
+            errors: result.errors || [],
+            warnings: result.warnings || [],
+          }
+          bump()
+        } catch (error) {
+          state.models = { ...state.models, loading: false, error: error?.message || String(error) }
+          bump()
+        }
+      }
+
+      async function loadProject(project, options = {}) {
+        const state = storeRef.current
+        state.loadingProject = true
+        state.projectError = null
+        bump()
+        try {
+          const result = await apiGet(`project?path=${encodeURIComponent(project)}`)
+          if (storeRef.current.projectPath !== project) return
+          state.workflows = result.workflows || []
+          state.loadingProject = false
+          if (!options.keepSelection || !state.workflows.some(workflow => workflow.id === state.selectedId)) {
+            state.selectedId = state.workflows[0]?.id ?? null
+            state.selectedNodeId = null
+            state.selectedEdgeId = null
+          } else if (!state.workflows.some(workflow => workflow.nodes.some(node => node.id === state.selectedNodeId))) {
+            state.selectedNodeId = null
+          }
+          state.pendingLink = null
+          state.contextMenu = null
+          const selected = state.workflows.find(workflow => workflow.id === state.selectedId)
+          if (!selected) state.saveStatus = { status: 'idle', message: '' }
+          else if (selected.valid === false) state.saveStatus = { status: 'error', message: selected.errors?.[0] || tRef.current('invalidWorkflow') }
+          else state.saveStatus = { status: 'saved', message: '' }
+          bump()
+        } catch (error) {
+          if (storeRef.current.projectPath !== project) return
+          state.loadingProject = false
+          state.projectError = error?.message || String(error)
+          bump()
+        }
+      }
+
+      async function switchProject(project) {
+        const state = storeRef.current
+        if (!project || project === state.projectPath) return
+        await flushAllDirty()
+        clearAllSaveTimers()
+        dirtyIdsRef.current.clear()
+        state.projectPath = project
+        state.projectTouched = true
+        state.workflows = []
+        state.selectedId = null
+        state.selectedNodeId = null
+        state.selectedEdgeId = null
+        state.pendingLink = null
+        state.contextMenu = null
+        state.saveStatus = { status: 'idle', message: '' }
+        try {
+          localStorage.setItem(PROJECT_STORAGE_KEY, project)
+        } catch {
+          // Storage can be unavailable in private contexts.
+        }
+        bump()
+        await Promise.all([loadProject(project), loadModels(project)])
+      }
+
+      async function selectWorkflow(workflowId) {
+        const state = storeRef.current
+        if (workflowId === state.selectedId) return
+        const oldId = state.selectedId
+        if (oldId) await flushSave(oldId)
+        const timer = saveTimersRef.current.get(oldId)
+        if (timer) {
+          clearTimeout(timer)
+          saveTimersRef.current.delete(oldId)
+        }
+        if (storeRef.current.selectedId !== oldId) return
+        state.selectedId = workflowId
+        state.selectedNodeId = null
+        state.selectedEdgeId = null
+        state.pendingLink = null
+        state.contextMenu = null
+        const workflow = state.workflows.find(item => item.id === workflowId)
+        if (!workflow) state.saveStatus = { status: 'idle', message: '' }
+        else if (dirtyIdsRef.current.has(workflowId)) state.saveStatus = { status: 'dirty', message: '' }
+        else if (workflow.valid === false) state.saveStatus = { status: 'error', message: workflow.errors?.[0] || tRef.current('invalidWorkflow') }
+        else state.saveStatus = { status: 'saved', message: '' }
+        bump()
+      }
+
+      async function deleteWorkflow(workflowId) {
+        const state = storeRef.current
+        if (state.confirmDeleteId !== workflowId) {
+          state.confirmDeleteId = workflowId
+          bump()
+          return
+        }
+        const workflow = state.workflows.find(item => item.id === workflowId)
+        if (!workflow || !state.projectPath) return
+        const timer = saveTimersRef.current.get(workflowId)
+        if (timer) {
+          clearTimeout(timer)
+          saveTimersRef.current.delete(workflowId)
+        }
+        if (saveInFlightRef.current.has(workflowId)) {
+          await saveInFlightRef.current.get(workflowId)
+        }
+        try {
+          await apiPost('delete', { project: state.projectPath, id: workflow.id, fileName: workflow.fileName || null })
+          dirtyIdsRef.current.delete(workflowId)
+          const list = state.workflows.filter(item => item.id !== workflowId)
+          state.workflows = list
+          state.confirmDeleteId = null
+          if (state.selectedId === workflowId) {
+            state.selectedId = list[0]?.id ?? null
+            state.selectedNodeId = null
+            state.selectedEdgeId = null
+            state.pendingLink = null
+            const next = list[0]
+            if (!next) state.saveStatus = { status: 'idle', message: '' }
+            else if (next.valid === false) state.saveStatus = { status: 'error', message: next.errors?.[0] || tRef.current('invalidWorkflow') }
+            else state.saveStatus = { status: 'saved', message: '' }
+          }
+          bump()
+        } catch (error) {
+          showToast(error?.message || String(error), 'error')
+        }
+      }
+
+      async function refreshProject() {
+        const state = storeRef.current
+        if (!state.projectPath) return
+        await flushAllDirty()
+        if (dirtyIdsRef.current.size > 0) {
+          showToast(tRef.current('fixUnsavedFirst'), 'error')
+          return
+        }
+        clearAllSaveTimers()
+        await loadProject(state.projectPath, { keepSelection: true })
+      }
+
+      function clearSelection() {
+        const state = storeRef.current
+        state.selectedNodeId = null
+        state.selectedEdgeId = null
+        state.contextMenu = null
+        bump()
+      }
+
+      function handleCanvasPointerDown(event) {
+        if (event.button !== 0) return
+        const state = storeRef.current
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        if (state.pendingLink) state.pendingLink = null
+        state.contextMenu = null
+        const viewport = workflow.viewport || { x: 0, y: 0, zoom: 1 }
+        dragRef.current = {
+          kind: 'pan',
+          pointerId: event.pointerId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          originX: viewport.x,
+          originY: viewport.y,
+          moved: false,
+        }
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Pointer capture is best effort.
+        }
+        bump()
+      }
+
+      function handleCanvasPointerMove(event) {
+        const drag = dragRef.current
+        if (!drag || drag.kind !== 'pan' || drag.pointerId !== event.pointerId) return
+        const dx = event.clientX - drag.startClientX
+        const dy = event.clientY - drag.startClientY
+        if (!drag.moved && Math.hypot(dx, dy) > 3) drag.moved = true
+        if (!drag.moved) return
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        updateViewport(workflow.id, {
+          x: drag.originX + dx,
+          y: drag.originY + dy,
+          zoom: workflow.viewport?.zoom || 1,
+        })
+      }
+
+      function handleCanvasPointerUp(event) {
+        const drag = dragRef.current
+        if (!drag || drag.kind !== 'pan' || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        if (!drag.moved) {
+          const state = storeRef.current
+          state.selectedNodeId = null
+          state.selectedEdgeId = null
+          bump()
+        }
+      }
+
+      function handleCanvasContextMenu(event) {
+        event.preventDefault()
+        const state = storeRef.current
+        if (!currentWorkflow()) return
+        const world = clientToWorld(event.clientX, event.clientY)
+        state.contextMenu = {
+          kind: 'canvas',
+          clientX: event.clientX,
+          clientY: event.clientY,
+          worldX: world.x,
+          worldY: world.y,
+        }
+        bump()
+      }
+
+      function handleNodeContextMenu(event, node) {
+        event.preventDefault()
+        event.stopPropagation()
+        const state = storeRef.current
+        const world = clientToWorld(event.clientX, event.clientY)
+        state.contextMenu = {
+          kind: 'node',
+          targetId: node.id,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          worldX: world.x,
+          worldY: world.y,
+        }
+        bump()
+      }
+
+      function handleEdgeContextMenu(event, edge) {
+        event.preventDefault()
+        event.stopPropagation()
+        const state = storeRef.current
+        state.contextMenu = {
+          kind: 'edge',
+          targetId: edge.id,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          worldX: 0,
+          worldY: 0,
+        }
+        bump()
+      }
+
+      function handleNodePointerDown(event, node) {
+        if (event.button !== 0) return
+        event.stopPropagation()
+        const state = storeRef.current
+        if (state.pendingLink && state.pendingLink.sourceId !== node.id) {
+          event.preventDefault()
+          addEdge(state.pendingLink.sourceId, node.id)
+          return
+        }
+        if (state.pendingLink && state.pendingLink.sourceId === node.id) {
+          state.pendingLink = null
+          bump()
+        }
+        const workflow = currentWorkflow()
+        if (!workflow) return
+        state.contextMenu = null
+        dragRef.current = {
+          kind: 'node',
+          workflowId: workflow.id,
+          nodeId: node.id,
+          pointerId: event.pointerId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          originX: node.position.x,
+          originY: node.position.y,
+          moved: false,
+        }
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Pointer capture is best effort.
+        }
+      }
+
+      function handleNodePointerMove(event, node) {
+        const drag = dragRef.current
+        if (!drag || drag.kind !== 'node' || drag.nodeId !== node.id || drag.pointerId !== event.pointerId) return
+        const dx = event.clientX - drag.startClientX
+        const dy = event.clientY - drag.startClientY
+        if (!drag.moved && Math.hypot(dx, dy) > 3) drag.moved = true
+        if (!drag.moved) return
+        event.stopPropagation()
+        const state = storeRef.current
+        const workflow = state.workflows.find(item => item.id === drag.workflowId)
+        if (!workflow) return
+        const zoom = workflow.viewport?.zoom || 1
+        updateNodePosition(drag.workflowId, node.id, drag.originX + dx / zoom, drag.originY + dy / zoom)
+      }
+
+      function handleNodePointerUp(event, node) {
+        const drag = dragRef.current
+        if (!drag || drag.kind !== 'node' || drag.nodeId !== node.id || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        if (!drag.moved) {
+          const state = storeRef.current
+          state.selectedNodeId = node.id
+          state.selectedEdgeId = null
+          state.contextMenu = null
+          bump()
+        }
+      }
+
+      function handlePortPointerDown(event, node) {
+        if (event.button !== 0) return
+        event.stopPropagation()
+        event.preventDefault()
+        const state = storeRef.current
+        if (!currentWorkflow()) return
+        const world = clientToWorld(event.clientX, event.clientY)
+        state.pendingLink = {
+          sourceId: node.id,
+          cursor: world,
+          dragging: true,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          moved: false,
+        }
+        state.selectedNodeId = node.id
+        state.selectedEdgeId = null
+        state.contextMenu = null
+        bump()
+      }
+
+      const canvasCallbackRef = useCallback((element) => {
+        if (canvasRef.current === element) return
+        if (wheelCleanupRef.current) {
+          wheelCleanupRef.current()
+          wheelCleanupRef.current = null
+        }
+        canvasRef.current = element
+        if (!element) return
+        const onWheel = (event) => {
+          event.preventDefault()
+          const workflow = currentWorkflow()
+          if (!workflow) return
+          const viewport = workflow.viewport || { x: 0, y: 0, zoom: 1 }
+          const rect = element.getBoundingClientRect()
+          const px = event.clientX - rect.left
+          const py = event.clientY - rect.top
+          const factor = Math.exp(-event.deltaY * 0.0015)
+          const zoom = clamp(viewport.zoom * factor, 0.4, 1.8)
+          const worldX = (px - viewport.x) / viewport.zoom
+          const worldY = (py - viewport.y) / viewport.zoom
+          updateViewport(workflow.id, {
+            x: px - worldX * zoom,
+            y: py - worldY * zoom,
+            zoom,
+          })
+        }
+        element.addEventListener('wheel', onWheel, { passive: false })
+        wheelCleanupRef.current = () => element.removeEventListener('wheel', onWheel)
+      }, [currentWorkflow])
+
+      useEffect(() => {
+        const onMove = (event) => {
+          const state = storeRef.current
+          const link = state.pendingLink
+          if (!link) return
+          if (link.dragging) {
+            const dx = event.clientX - link.startClientX
+            const dy = event.clientY - link.startClientY
+            if (!link.moved && Math.hypot(dx, dy) > 4) link.moved = true
+            link.cursor = clientToWorld(event.clientX, event.clientY)
+            bump()
+          } else {
+            const el = canvasRef.current
+            if (!el) return
+            const rect = el.getBoundingClientRect()
+            if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
+              link.cursor = clientToWorld(event.clientX, event.clientY)
+              bump()
+            }
+          }
+        }
+        const onUp = (event) => {
+          const state = storeRef.current
+          const link = state.pendingLink
+          if (!link || !link.dragging) return
+          link.dragging = false
+          if (link.moved) {
+            const element = document.elementFromPoint(event.clientX, event.clientY)
+            const targetElement = element && typeof element.closest === 'function'
+              ? element.closest('[data-wf-node-id]')
+              : null
+            const targetId = targetElement?.getAttribute('data-wf-node-id') || null
+            if (targetId && targetId !== link.sourceId) addEdge(link.sourceId, targetId)
+            else {
+              state.pendingLink = null
+              bump()
+            }
+          } else {
+            bump()
+          }
+        }
+        window.addEventListener('pointermove', onMove, true)
+        window.addEventListener('pointerup', onUp, true)
+        return () => {
+          window.removeEventListener('pointermove', onMove, true)
+          window.removeEventListener('pointerup', onUp, true)
+        }
+      }, [])
+
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          const target = event.target
+          const tag = target?.tagName ? String(target.tagName).toLowerCase() : ''
+          const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable === true
+          const state = storeRef.current
+          if (event.key === 'Escape') {
+            if (state.pendingLink) {
+              state.pendingLink = null
+              state.contextMenu = null
+              bump()
+              return
+            }
+            if (state.contextMenu) {
+              state.contextMenu = null
+              bump()
+              return
+            }
+            if (state.selectedNodeId || state.selectedEdgeId) {
+              state.selectedNodeId = null
+              state.selectedEdgeId = null
+              bump()
+              return
+            }
+          }
+          if (!typing && (event.key === 'Delete' || event.key === 'Backspace')) {
+            if (state.selectedNodeId) {
+              event.preventDefault()
+              deleteNode(state.selectedNodeId)
+            } else if (state.selectedEdgeId) {
+              event.preventDefault()
+              deleteEdge(state.selectedEdgeId)
+            }
+          }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [])
+
+      useEffect(() => {
+        const state = storeRef.current
+        if (state.projectTouched) return
+        if (projects.length === 0) return
+        let stored = null
+        try {
+          stored = localStorage.getItem(PROJECT_STORAGE_KEY)
+        } catch {
+          stored = null
+        }
+        let initial = projects.find(project => project.path === stored)?.path
+        if (!initial) {
+          const recentSessions = (sessionIds || [])
+            .map(id => sessionById?.[id])
+            .filter(session => session && session.origin !== 'subagent' && session.cwd)
+            .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))
+          const candidate = recentSessions[0]?.cwd
+          initial = projects.find(project => project.path === candidate)?.path || projects[0].path
+        }
+        if (!initial) return
+        state.projectTouched = true
+        state.projectPath = initial
+        bump()
+        void Promise.all([loadProject(initial), loadModels(initial)])
+      }, [projectsSignature, sessionsSignature])
+
+      useEffect(() => {
+        return () => {
+          clearAllSaveTimers()
+          if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+          for (const id of [...dirtyIdsRef.current]) void flushSave(id)
+        }
+      }, [])
+
+      const selectedWorkflow = currentWorkflow()
+      const selectedNode = selectedWorkflow?.nodes.find(node => node.id === s.selectedNodeId) || null
+      const selectedEdge = selectedWorkflow?.edges.find(edge => edge.id === s.selectedEdgeId) || null
+      const viewport = selectedWorkflow?.viewport || { x: 0, y: 0, zoom: 1 }
+      const nodeMap = new Map((selectedWorkflow?.nodes || []).map(node => [node.id, node]))
+      const projectOptions = projects.slice()
+      if (s.projectPath && !projectOptions.some(project => project.path === s.projectPath)) {
+        projectOptions.unshift({ path: s.projectPath, title: basename(s.projectPath), updatedAt: '' })
+      }
+      const models = s.models
+
+      function findModel(providerId, modelId) {
+        const provider = models.providers.find(item => item.id === providerId)
+        const model = provider?.models.find(item => item.id === modelId)
+        return { provider, model }
+      }
+
+      function nodeModelLabel(node) {
+        const { provider, model } = findModel(node.provider, node.model)
+        if (model) return model.name || model.id
+        if (node.provider || node.model) return `${node.provider || '?'} / ${node.model || '?'}`
+        return t('noModels')
+      }
+
+      function nodeEffortLabel(node) {
+        if (!node.reasoningEffort) return t('thinkingDefault')
+        const { model } = findModel(node.provider, node.model)
+        const effort = model?.reasoningEfforts?.find(item => item.id === node.reasoningEffort)
+        return effort ? (effort.name || effort.id) : node.reasoningEffort
+      }
+
+      function saveStatusText(status) {
+        if (status.status === 'saved') return t('saved')
+        if (status.status === 'saving') return t('saving')
+        if (status.status === 'dirty') return t('dirty')
+        if (status.status === 'error') return t('saveFailed', { message: status.message || t('unsaved') })
+        return ''
+      }
+
+      const rootChildren = [h('style', { key: 'style' }, CSS)]
+
+      if (projectOptions.length === 0 && !s.projectPath) {
+        rootChildren.push(h('div', { key: 'empty', className: 'wf-empty-page' },
+          h('div', { className: 'wf-node-dot', style: { width: 14, height: 14, flex: '0 0 14px', margin: 0 } }),
+          h('h2', null, t('noProject')),
+          h('p', null, t('noProjectHint')),
+        ))
+        return h('div', { className: 'wf-root' }, ...rootChildren)
+      }
+
+      const sidebar = h('aside', { className: 'wf-sidebar', key: 'sidebar' },
+        h('div', { className: 'wf-side-head' },
+          h('div', { className: 'wf-label' }, t('project')),
+          h('select', {
+            className: 'wf-select',
+            value: s.projectPath || '',
+            'aria-label': t('project'),
+            onChange: event => { void switchProject(event.target.value) },
+          }, [
+            ...projectOptions.map(project => h('option', { key: project.path, value: project.path }, `${project.title} — ${project.path}`)),
+          ]),
+        ),
+        h('div', { className: 'wf-side-title-row' },
+          h('span', { className: 'wf-side-title' }, `${t('workflows')}${s.workflows.length ? ` · ${s.workflows.length}` : ''}`),
+          h('button', {
+            type: 'button',
+            className: 'wf-icon-btn',
+            title: t('refresh'),
+            'aria-label': t('refresh'),
+            onClick: () => { void refreshProject() },
+          }, h(RefreshIcon, { size: 15 })),
+        ),
+        h('div', { className: 'wf-list' },
+          s.loadingProject
+            ? h('div', { className: 'wf-side-empty' }, t('loading'))
+            : s.projectError
+              ? h('div', { className: 'wf-side-empty' }, t('projectLoadFailed', { message: s.projectError }))
+              : s.workflows.length === 0
+                ? h('div', { className: 'wf-side-empty' }, [
+                  h('div', { key: 'a', style: { fontWeight: 600, marginBottom: 4 } }, t('workflowListEmpty')),
+                  h('div', { key: 'b' }, t('workflowListEmptyHint')),
+                ])
+                : s.workflows.map(workflow => {
+                  const active = workflow.id === s.selectedId
+                  const invalid = workflow.valid === false
+                  return h('div', {
+                    key: workflow.id,
+                    className: `wf-list-item${active ? ' is-active' : ''}`,
+                    role: 'button',
+                    tabIndex: 0,
+                    title: invalid ? (workflow.errors || []).join('\n') : workflow.name,
+                    onClick: () => { void selectWorkflow(workflow.id) },
+                    onKeyDown: event => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        void selectWorkflow(workflow.id)
+                      }
+                    },
+                  }, [
+                    h('div', { key: 'main', className: 'wf-list-main' },
+                      h('span', { className: 'wf-list-name' }, workflow.name || t('workflowDefaultName')),
+                      h('span', { className: `wf-list-meta${invalid ? ' is-invalid' : ''}` },
+                        invalid ? t('invalidWorkflow') : t('nodeCount', { count: workflow.nodes.length })),
+                    ),
+                    s.confirmDeleteId === workflow.id
+                      ? h('div', { key: 'confirm', className: 'wf-list-confirm' },
+                        h('button', {
+                          type: 'button',
+                          className: 'wf-btn wf-btn-danger wf-btn-xs',
+                          onClick: event => { event.stopPropagation(); void deleteWorkflow(workflow.id) },
+                        }, t('confirmDelete')),
+                        h('button', {
+                          type: 'button',
+                          className: 'wf-btn wf-btn-ghost wf-btn-xs',
+                          onClick: event => { event.stopPropagation(); s.confirmDeleteId = null; bump() },
+                        }, t('cancel')),
+                      )
+                      : h('button', {
+                        key: 'delete',
+                        type: 'button',
+                        className: 'wf-icon-btn wf-list-delete',
+                        title: t('delete'),
+                        'aria-label': t('delete'),
+                        onClick: event => {
+                          event.stopPropagation()
+                          s.confirmDeleteId = workflow.id
+                          bump()
+                        },
+                      }, h(TrashIcon, { size: 14 })),
+                  ])
+                }),
+        ),
+        h('div', { className: 'wf-side-foot' },
+          h('button', {
+            type: 'button',
+            className: 'wf-btn wf-btn-primary wf-btn-block',
+            onClick: () => newWorkflow(),
+          }, [h(PlusIcon, { key: 'icon', size: 15 }), t('newWorkflow')]),
+        ),
+      )
+
+      let mainContent
+      if (!selectedWorkflow) {
+        mainContent = h('div', { className: 'wf-empty-main', key: 'main' }, [
+          h('h2', { key: 'title' }, s.loadingProject ? t('loading') : t('noWorkflow')),
+          h('p', { key: 'hint' }, s.loadingProject ? '' : t('noWorkflowHint')),
+          !s.loadingProject ? h('div', { key: 'actions', className: 'wf-empty-actions' },
+            h('button', { type: 'button', className: 'wf-btn wf-btn-primary', onClick: () => newWorkflow() },
+              [h(PlusIcon, { key: 'icon', size: 15 }), t('newWorkflow')]),
+          ) : null,
+        ])
+      } else {
+        const saveText = saveStatusText(s.saveStatus)
+        const saveClass = `wf-save is-${s.saveStatus.status || 'idle'}`
+        const toolbar = h('div', { className: 'wf-toolbar', key: 'toolbar' }, [
+          h('input', {
+            key: 'name',
+            className: 'wf-workflow-name',
+            value: selectedWorkflow.name,
+            placeholder: t('namePlaceholder'),
+            'aria-label': t('namePlaceholder'),
+            onChange: event => setWorkflowName(event.target.value),
+          }),
+          saveText ? h('span', { key: 'save', className: saveClass, title: s.saveStatus.message || saveText }, [
+            h('span', { key: 'dot', className: 'wf-save-dot' }),
+            h('span', { key: 'text' }, saveText),
+          ]) : null,
+          s.saveStatus.status === 'error' && selectedWorkflow.valid !== false
+            ? h('button', {
+              key: 'retry',
+              type: 'button',
+              className: 'wf-icon-btn',
+              title: t('save'),
+              'aria-label': t('save'),
+              onClick: () => {
+                dirtyIdsRef.current.add(selectedWorkflow.id)
+                void flushSave(selectedWorkflow.id)
+              },
+            }, h(RefreshIcon, { size: 14 }))
+            : null,
+          h('button', {
+            key: 'fit',
+            type: 'button',
+            className: 'wf-icon-btn',
+            title: t('resetView'),
+            'aria-label': t('resetView'),
+            onClick: () => resetView(),
+          }, h(FitIcon, { size: 15 })),
+        ])
+
+        const floating = h('div', { className: 'wf-float', key: 'float' }, [
+          h('div', { key: 'title', className: 'wf-float-title' }, t('addAgent')),
+          h('button', {
+            key: 'button',
+            type: 'button',
+            className: 'wf-btn wf-btn-primary wf-btn-block',
+            onClick: () => createNodeAtCenter(),
+          }, [h(PlusIcon, { key: 'icon', size: 15 }), t('createAgent')]),
+          h('div', { key: 'hint', className: 'wf-float-hint' }, t('createAgentHint')),
+        ])
+
+        const edgeElements = []
+        for (const edge of selectedWorkflow.edges) {
+          const source = nodeMap.get(edge.source)
+          const target = nodeMap.get(edge.target)
+          if (!source || !target) continue
+          const geometry = edgeGeometry(source, target)
+          const selected = s.selectedEdgeId === edge.id
+          edgeElements.push(h('g', { key: edge.id }, [
+            h('path', { key: 'line', className: `wf-edge${selected ? ' is-selected' : ''}`, d: geometry.d }),
+            h('polygon', {
+              key: 'arrow',
+              className: `wf-edge-arrow${selected ? ' is-selected' : ''}`,
+              points: `${geometry.tx},${geometry.ty} ${geometry.tx - 9},${geometry.ty - 5} ${geometry.tx - 9},${geometry.ty + 5}`,
+            }),
+            h('path', {
+              key: 'hit',
+              className: 'wf-edge-hit',
+              d: geometry.d,
+              onPointerDown: event => event.stopPropagation(),
+              onClick: event => {
+                event.stopPropagation()
+                const state = storeRef.current
+                state.selectedEdgeId = edge.id
+                state.selectedNodeId = null
+                state.pendingLink = null
+                state.contextMenu = null
+                bump()
+              },
+              onContextMenu: event => handleEdgeContextMenu(event, edge),
+            }),
+          ]))
+        }
+        if (s.pendingLink) {
+          const source = nodeMap.get(s.pendingLink.sourceId)
+          if (source) {
+            const sx = source.position.x + NODE_W
+            const sy = source.position.y + NODE_H / 2
+            const tx = s.pendingLink.cursor.x
+            const ty = s.pendingLink.cursor.y
+            const bend = Math.max(40, Math.abs(tx - sx) * 0.5)
+            edgeElements.push(h('path', {
+              key: 'pending-edge',
+              className: 'wf-edge wf-edge-pending',
+              d: `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`,
+            }))
+          }
+        }
+
+        const nodeElements = selectedWorkflow.nodes.map(node => {
+          const complete = isNodeComplete(node)
+          const selected = s.selectedNodeId === node.id
+          const linkingSource = s.pendingLink?.sourceId === node.id
+          return h('div', {
+            key: node.id,
+            className: `wf-node${selected ? ' is-selected' : ''}${complete ? '' : ' is-incomplete'}`,
+            style: { left: node.position.x, top: node.position.y },
+            'data-wf-node-id': node.id,
+            onPointerDown: event => handleNodePointerDown(event, node),
+            onPointerMove: event => handleNodePointerMove(event, node),
+            onPointerUp: event => handleNodePointerUp(event, node),
+            onPointerCancel: event => handleNodePointerUp(event, node),
+            onContextMenu: event => handleNodeContextMenu(event, node),
+          }, [
+            h('div', { key: 'port-in', className: 'wf-port wf-port-in', 'aria-hidden': 'true' }),
+            h('div', { key: 'head', className: 'wf-node-head' }, [
+              h('span', { key: 'dot', className: 'wf-node-dot' }),
+              h('div', { key: 'titles', className: 'wf-node-titles' }, [
+                h('div', { key: 'name', className: 'wf-node-name' }, node.name || t('agentDefaultName', { n: '?' })),
+                h('div', { key: 'sub', className: 'wf-node-sub' }, `${nodeModelLabel(node)} · ${nodeEffortLabel(node)}`),
+              ]),
+            ]),
+            h('div', { key: 'body', className: `wf-node-body${String(node.instruction || '').trim() ? '' : ' is-empty'}` },
+              String(node.instruction || '').trim() || t('instructionEmpty')),
+            h('div', {
+              key: 'port-out',
+              className: `wf-port wf-port-out${linkingSource ? ' is-pending' : ''}`,
+              title: t('connectHint'),
+              role: 'button',
+              'aria-label': t('connectHint'),
+              onPointerDown: event => handlePortPointerDown(event, node),
+            }),
+          ])
+        })
+
+        const canvas = h('div', {
+          key: 'canvas',
+          ref: canvasCallbackRef,
+          className: 'wf-canvas',
+          style: {
+            backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px`,
+            backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+          },
+          onPointerDown: handleCanvasPointerDown,
+          onPointerMove: handleCanvasPointerMove,
+          onPointerUp: handleCanvasPointerUp,
+          onPointerCancel: handleCanvasPointerUp,
+          onContextMenu: handleCanvasContextMenu,
+        }, [
+          h('div', {
+            key: 'world',
+            className: 'wf-world',
+            style: { transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})` },
+          }, [
+            h('svg', { key: 'edges', className: 'wf-edges', width: 1, height: 1, 'aria-hidden': 'true' }, edgeElements),
+            ...nodeElements,
+          ]),
+          selectedWorkflow.nodes.length === 0
+            ? h('div', { key: 'empty', className: 'wf-empty-canvas' }, [
+              h('h3', { key: 'title' }, t('canvasEmptyTitle')),
+              h('p', { key: 'hint' }, t('canvasEmptyHint')),
+            ])
+            : null,
+          s.pendingLink ? h('div', { key: 'link-hint', className: 'wf-link-hint' }, t('linkHint')) : null,
+        ])
+
+        const canvasWrap = h('div', { className: 'wf-canvas-wrap', key: 'canvas-wrap' }, [toolbar, floating, canvas])
+
+        let inspector = null
+        if (selectedNode) {
+          const { provider, model } = findModel(selectedNode.provider, selectedNode.model)
+          const efforts = model?.reasoningEfforts || []
+          const modelValue = provider && model
+            ? JSON.stringify([selectedNode.provider, selectedNode.model])
+            : JSON.stringify([selectedNode.provider || '', selectedNode.model || ''])
+          const modelOptions = []
+          if (!provider || !model) {
+            modelOptions.push(h('option', {
+              key: 'unavailable',
+              value: modelValue,
+              disabled: true,
+            }, t('modelUnavailable', { provider: selectedNode.provider || '?', model: selectedNode.model || '?' })))
+          }
+          if (models.loading && models.providers.length === 0) {
+            modelOptions.push(h('option', { key: 'loading', value: '', disabled: true }, t('modelsLoading')))
+          } else if (!models.loading && models.providers.length === 0) {
+            modelOptions.push(h('option', { key: 'none', value: '', disabled: true }, t('noModels')))
+          }
+          for (const item of models.providers) {
+            if (!item.models || item.models.length === 0) continue
+            modelOptions.push(h('optgroup', { key: item.id, label: item.name || item.id },
+              item.models.map(entry => h('option', {
+                key: `${item.id}:${entry.id}`,
+                value: JSON.stringify([item.id, entry.id]),
+              }, entry.name || entry.id))))
+          }
+          const effortOptions = [h('option', { key: 'default', value: '' }, t('thinkingDefault'))]
+          if (selectedNode.reasoningEffort && !efforts.some(effort => effort.id === selectedNode.reasoningEffort)) {
+            effortOptions.push(h('option', {
+              key: 'unavailable',
+              value: selectedNode.reasoningEffort,
+              disabled: true,
+            }, t('effortUnavailable', { effort: selectedNode.reasoningEffort })))
+          }
+          for (const effort of efforts) {
+            effortOptions.push(h('option', {
+              key: effort.id,
+              value: effort.id,
+              title: effort.description || '',
+            }, effort.name || effort.id))
+          }
+
+          inspector = h('aside', { className: 'wf-inspector', key: 'inspector' }, [
+            h('div', { key: 'head', className: 'wf-inspector-head' }, [
+              h('span', { key: 'title', className: 'wf-inspector-title' }, t('agentConfig')),
+              h('button', {
+                key: 'close',
+                type: 'button',
+                className: 'wf-icon-btn',
+                title: t('close'),
+                'aria-label': t('close'),
+                onClick: () => clearSelection(),
+              }, h(CloseIcon, { size: 16 })),
+            ]),
+            h('div', { key: 'body', className: 'wf-inspector-body' }, [
+              h('label', { key: 'name', className: 'wf-field' }, [
+                h('span', { key: 'label', className: 'wf-field-label' }, t('name')),
+                h('input', {
+                  key: 'input',
+                  className: 'wf-input',
+                  value: selectedNode.name,
+                  placeholder: t('namePlaceholder'),
+                  onChange: event => setNodeField(selectedNode.id, 'name', event.target.value),
+                }),
+              ]),
+              h('label', { key: 'instruction', className: 'wf-field' }, [
+                h('span', { key: 'label', className: 'wf-field-label' }, t('instruction')),
+                h('textarea', {
+                  key: 'input',
+                  ref: instructionRef,
+                  className: 'wf-textarea',
+                  rows: 8,
+                  value: selectedNode.instruction,
+                  placeholder: t('instructionPlaceholder'),
+                  onChange: event => setNodeField(selectedNode.id, 'instruction', event.target.value),
+                }),
+              ]),
+              h('label', { key: 'model', className: 'wf-field' }, [
+                h('span', { key: 'label', className: 'wf-field-label' }, t('model')),
+                h('select', {
+                  key: 'input',
+                  className: 'wf-select',
+                  value: modelValue,
+                  disabled: models.loading && models.providers.length === 0,
+                  onChange: event => {
+                    try {
+                      const [providerId, modelId] = JSON.parse(event.target.value)
+                      setNodeModel(selectedNode.id, providerId, modelId)
+                    } catch {
+                      // Ignore malformed option values.
+                    }
+                  },
+                }, modelOptions),
+              ]),
+              h('label', { key: 'thinking', className: 'wf-field' }, [
+                h('span', { key: 'label', className: 'wf-field-label' }, t('thinking')),
+                h('select', {
+                  key: 'input',
+                  className: 'wf-select',
+                  value: selectedNode.reasoningEffort || '',
+                  disabled: efforts.length === 0 && !selectedNode.reasoningEffort,
+                  onChange: event => setNodeEffort(selectedNode.id, event.target.value),
+                }, effortOptions),
+                efforts.length === 0 ? h('span', { key: 'hint', className: 'wf-field-hint' }, t('thinkingUnsupported')) : null,
+              ]),
+            ]),
+            h('div', { key: 'foot', className: 'wf-inspector-foot' },
+              h('button', {
+                type: 'button',
+                className: 'wf-btn wf-btn-danger',
+                onClick: () => deleteNode(selectedNode.id),
+              }, [h(TrashIcon, { key: 'icon', size: 14 }), t('deleteAgent')])),
+          ])
+        } else if (selectedEdge) {
+          const source = nodeMap.get(selectedEdge.source)
+          const target = nodeMap.get(selectedEdge.target)
+          inspector = h('aside', { className: 'wf-inspector', key: 'inspector' }, [
+            h('div', { key: 'head', className: 'wf-inspector-head' }, [
+              h('span', { key: 'title', className: 'wf-inspector-title' }, t('edgeConfig')),
+              h('button', {
+                key: 'close',
+                type: 'button',
+                className: 'wf-icon-btn',
+                title: t('close'),
+                'aria-label': t('close'),
+                onClick: () => clearSelection(),
+              }, h(CloseIcon, { size: 16 })),
+            ]),
+            h('div', { key: 'body', className: 'wf-inspector-body' }, [
+              h('div', { key: 'summary', className: 'wf-edge-summary' },
+                `${source?.name || selectedEdge.source} ${t('edgeArrow')} ${target?.name || selectedEdge.target}`),
+            ]),
+            h('div', { key: 'foot', className: 'wf-inspector-foot' },
+              h('button', {
+                type: 'button',
+                className: 'wf-btn wf-btn-danger',
+                onClick: () => deleteEdge(selectedEdge.id),
+              }, [h(TrashIcon, { key: 'icon', size: 14 }), t('deleteEdge')])),
+          ])
+        }
+
+        mainContent = h('div', { className: 'wf-workspace', key: 'workspace' }, [canvasWrap, inspector])
+      }
+
+      rootChildren.push(sidebar, h('main', { key: 'main', className: 'wf-main' }, mainContent))
+
+      if (s.contextMenu) {
+        const menu = s.contextMenu
+        const windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1200
+        const windowHeight = typeof window !== 'undefined' ? window.innerHeight : 800
+        const left = Math.max(8, Math.min(menu.clientX, windowWidth - 210))
+        const top = Math.max(8, Math.min(menu.clientY, windowHeight - 140))
+        const items = []
+        if (menu.kind === 'canvas' || menu.kind === 'node') {
+          items.push({
+            label: t('createAgent'),
+            icon: PlusIcon,
+            onClick: () => createNodeAt(
+              menu.worldX - NODE_W / 2 + (menu.kind === 'node' ? 24 : 0),
+              menu.worldY - NODE_H / 2 + (menu.kind === 'node' ? 24 : 0),
+            ),
+          })
+        }
+        if (menu.kind === 'node') {
+          items.push({ label: t('deleteAgent'), icon: TrashIcon, danger: true, onClick: () => deleteNode(menu.targetId) })
+        }
+        if (menu.kind === 'edge') {
+          items.push({ label: t('deleteEdge'), icon: TrashIcon, danger: true, onClick: () => deleteEdge(menu.targetId) })
+        }
+        rootChildren.push(h('div', {
+          key: 'context-backdrop',
+          className: 'wf-context-backdrop',
+          onPointerDown: () => {
+            storeRef.current.contextMenu = null
+            bump()
+          },
+          onContextMenu: event => event.preventDefault(),
+        }))
+        rootChildren.push(h('div', {
+          key: 'context-menu',
+          className: 'wf-context-menu',
+          style: { left, top },
+          role: 'menu',
+        }, items.map((item, index) => h('button', {
+          key: `${item.label}-${index}`,
+          type: 'button',
+          role: 'menuitem',
+          className: `wf-context-item${item.danger ? ' is-danger' : ''}`,
+          onClick: () => {
+            storeRef.current.contextMenu = null
+            bump()
+            item.onClick()
+          },
+        }, [
+          h(item.icon, { key: 'icon', size: 15 }),
+          h('span', { key: 'label' }, item.label),
+        ]))))
+      }
+
+      if (s.toast) {
+        rootChildren.push(h('div', {
+          key: 'toast',
+          className: `wf-toast${s.toast.tone === 'error' ? ' is-error' : ''}`,
+          role: 'status',
+        }, s.toast.message))
+      }
+
+      return h('div', { className: 'wf-root' }, ...rootChildren)
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        const t = ctx.locale.bind('workflow')
+        ctx.effect(() => ctx.locale.register('workflow', 'zh', ZH))
+        ctx.effect(() => ctx.locale.register('workflow', 'en', EN))
+
+        function PanelIcon({ size = 18 }) {
+          return h(WorkflowIcon, { size })
+        }
+
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'visual-workflow',
+          order: 40,
+          label: () => t('title'),
+        }, PanelIcon))
+
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'visual-workflow',
+          locale: 'workflow',
+        }, WorkflowPage))
+      },
+    }
+  },
+})

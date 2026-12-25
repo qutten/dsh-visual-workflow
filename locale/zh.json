@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "可视化 Workflow",
+    "description": "在画布上创建并连接 Agent，配置模型与思考等级；项目内自动保存 JSON，每次发送新消息时可选择运行 workflow，并按 DAG 并行执行真实 DSH 子 Agent。",
+    "detail": "docs/DETAIL.md"
+  }
+}
