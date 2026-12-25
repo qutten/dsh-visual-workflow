@@ -1,9 +1,11 @@
 import { loadRunnableWorkflows } from './storage.js'
 import {
-  buildNodePrompt,
+  buildLeaderPrompt,
+  buildWorkerPrompt,
   createWorkflowResultMessage,
   extractTaskText,
   extractText,
+  roleLabel,
 } from './prompt.js'
 
 export const NO_WORKFLOW_LABEL = '不使用'
@@ -63,7 +65,7 @@ function isHumanMessage(message) {
   return Boolean(message && message.role === 'user' && message.source?.kind === 'user')
 }
 
-function isSubagentAgent(agent) {
+export function isSubagentAgent(agent) {
   const header = agent?.session?.header
   return header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0
 }
@@ -76,9 +78,18 @@ function markMessageHandled(key) {
   }
 }
 
+function roleCounts(workflow) {
+  const counts = { captain: 0, leader: 0, worker: 0 }
+  for (const node of workflow.nodes ?? []) {
+    if (Object.hasOwn(counts, node.role)) counts[node.role] += 1
+  }
+  return counts
+}
+
 export function describeWorkflow(workflow) {
-  const base = `包含 ${workflow.nodes.length} 个 Agent 节点、${workflow.edges.length} 条连线`
-  const description = String(workflow.description ?? '').trim()
+  const counts = roleCounts(workflow)
+  const base = `队长 ${counts.captain}、领队 ${counts.leader}、普通 ${counts.worker}，共 ${workflow.nodes.length} 个 Agent 节点、${workflow.edges.length} 条连线`
+  const description = String(workflow.description ?? '').trim().replace(/[。.!！]+$/u, '')
   return description ? `${base}。${description.slice(0, 140)}` : base
 }
 
@@ -103,19 +114,23 @@ export function buildWorkflowQuestion(workflows) {
       id: 'workflow-choice',
       header: 'Workflow',
       question: `当前项目有 ${workflows.length} 个可用的 workflow。本次任务要使用哪一个？`,
-      detail: '选择后会先按 DAG 并行运行子 Agent，再把结果交回当前 Agent 继续回答；也可以选择不使用。',
+      detail: '队长由当前对话的主 Agent 担任并直接向你汇报；领队和普通 Agent 会作为真实 DSH 子 Agent 按层级执行。',
       options,
     },
   }
 }
 
-export function pickWorkflowFromAnswer(workflows, labels, answer) {
-  const item = answer?.answers?.find(entry => entry.id === 'workflow-choice')
+export function answerSelection(answer, questionId) {
+  const item = answer?.answers?.find(entry => entry.id === questionId)
   if (!item) return null
   const selected = Array.isArray(item.selected) ? item.selected : []
-  if (selected.includes(NO_WORKFLOW_LABEL)) return null
-  const chosenLabel = selected[0] ?? item.custom
-  if (typeof chosenLabel !== 'string') return null
+  const value = selected[0] ?? item.custom
+  return typeof value === 'string' ? value : null
+}
+
+export function pickWorkflowFromAnswer(workflows, labels, answer) {
+  const chosenLabel = answerSelection(answer, 'workflow-choice')
+  if (!chosenLabel || chosenLabel === NO_WORKFLOW_LABEL) return null
   const index = labels.indexOf(chosenLabel)
   return index >= 0 ? workflows[index] ?? null : null
 }
@@ -143,7 +158,23 @@ function formatError(error) {
   return `${code}${messageOf(error)}`
 }
 
-async function executeNode(ctx, agent, { workflow, node, predecessors, taskText, project, signal }) {
+function capacityOf(ctx, agent) {
+  try {
+    const capacity = ctx.subagents.capacityOf(agent)
+    if (capacity && Number.isFinite(capacity.limit) && Number.isFinite(capacity.running)) return capacity
+  } catch {
+    // Fall back to the configured limit when a provider cannot report capacity.
+  }
+  const configured = Number(ctx.subagents?.maxActiveSubagents)
+  return { running: 0, limit: Number.isFinite(configured) && configured > 0 ? configured : 8 }
+}
+
+/**
+ * Run one node as a real DSH subagent. Leaders receive a higher delegation cap
+ * so they may create temporary ordinary workers through the standard
+ * `subagent` tool; ordinary nodes keep the deployment's default cap.
+ */
+async function executeNode(ctx, agent, { workflow, node, prompt, project, signal, maxDepth }) {
   if (!node.instruction.trim()) return { ok: false, error: '节点缺少指令' }
   const controller = new AbortController()
   let activation = null
@@ -157,13 +188,12 @@ async function executeNode(ctx, agent, { workflow, node, predecessors, taskText,
     if (!provider) {
       return { ok: false, error: '当前 DSH 环境没有可用的 spawn 子 Agent 提供者，无法运行 workflow。' }
     }
-    const prompt = buildNodePrompt({ workflow, node, predecessors, taskText })
     const agentOptions = {
       provider: node.provider,
       model: node.model,
       ...(node.reasoningEffort ? { reasoningEffort: node.reasoningEffort } : {}),
     }
-    activation = await ctx.subagents.startActivation({
+    const spec = {
       provider,
       label: `${workflow.name} / ${node.name}`,
       parent: agent,
@@ -172,7 +202,9 @@ async function executeNode(ctx, agent, { workflow, node, predecessors, taskText,
       delivery: 'caller',
       cwd: project,
       agentOptions,
-    })
+    }
+    if (Number.isSafeInteger(maxDepth) && maxDepth >= 0) spec.maxDepth = maxDepth
+    activation = await ctx.subagents.startActivation(spec)
     if (signal?.aborted) {
       void Promise.resolve(activation.dispose?.()).catch(() => {})
     } else {
@@ -204,163 +236,252 @@ async function executeNode(ctx, agent, { workflow, node, predecessors, taskText,
   }
 }
 
-function capacityOf(ctx, agent) {
-  try {
-    const capacity = ctx.subagents.capacityOf(agent)
-    if (capacity && Number.isFinite(capacity.limit) && Number.isFinite(capacity.running)) return capacity
-  } catch {
-    // Fall back to the configured limit when a provider cannot report capacity.
+/**
+ * Shared capacity-aware launcher. It counts both our active tasks and the
+ * provider-reported running children, so parallel branches and dynamically
+ * created workers all share the same DSH subagent limit.
+ */
+function createSubagentScheduler(ctx, agent, signal) {
+  const queue = []
+  const active = new Map()
+  let nextId = 0
+  let pumping = false
+  const onAbort = () => {
+    const error = abortError(signal)
+    for (const item of queue.splice(0)) item.reject(error)
   }
-  const configured = Number(ctx.subagents?.maxActiveSubagents)
-  return { running: 0, limit: Number.isFinite(configured) && configured > 0 ? configured : 8 }
+  signal?.addEventListener('abort', onAbort, { once: true })
+
+  async function pump() {
+    if (pumping) return
+    pumping = true
+    try {
+      while (queue.length > 0) {
+        throwIfAborted(signal)
+        const capacity = capacityOf(ctx, agent)
+        if (capacity.limit <= 0) {
+          const item = queue.shift()
+          item.resolve({ ok: false, error: '子 Agent 并发容量不足，无法启动节点' })
+          continue
+        }
+        const occupied = Math.max(capacity.running, active.size)
+        if (occupied >= capacity.limit) {
+          if (active.size === 0) {
+            await delay(120, signal)
+            continue
+          }
+          await Promise.race([...active.values()].map(task => task.catch(() => {})))
+          continue
+        }
+        const item = queue.shift()
+        const id = ++nextId
+        const task = Promise.resolve().then(item.fn).then(
+          (value) => {
+            active.delete(id)
+            item.resolve(value)
+            if (queue.length > 0) void pump()
+          },
+          (error) => {
+            active.delete(id)
+            item.reject(error)
+            if (queue.length > 0) void pump()
+          },
+        )
+        active.set(id, task)
+      }
+    } finally {
+      pumping = false
+    }
+    if (queue.length > 0) void pump()
+  }
+
+  return {
+    run(fn) {
+      if (signal?.aborted) return Promise.reject(abortError(signal))
+      return new Promise((resolve, reject) => {
+        queue.push({ fn, resolve, reject })
+        void pump().catch((error) => {
+          if (signal?.aborted) {
+            for (const item of queue.splice(0)) item.reject(error)
+          }
+        })
+      })
+    },
+    dispose() {
+      signal?.removeEventListener('abort', onAbort)
+      const error = abortError(signal)
+      for (const item of queue.splice(0)) item.reject(error)
+    },
+  }
 }
 
-/**
- * Execute one workflow as a DAG of real DSH subagents. Nodes wait for all direct
- * predecessors; independent branches run in parallel up to DSH's capacity.
- * A failed node blocks only its descendants, so independent branches finish.
- */
-export async function runWorkflow(ctx, agent, workflow, options = {}) {
-  const { project, taskText = '', signal } = options
-  const nodes = workflow.nodes
-  const byId = new Map(nodes.map(node => [node.id, node]))
-  const predecessors = new Map(nodes.map(node => [node.id, []]))
-  const successors = new Map(nodes.map(node => [node.id, []]))
-  const indegree = new Map(nodes.map(node => [node.id, 0]))
-  for (const edge of workflow.edges) {
-    if (!byId.has(edge.source) || !byId.has(edge.target) || edge.source === edge.target) continue
-    successors.get(edge.source).push(edge.target)
-    predecessors.get(edge.target).push(edge.source)
-    indegree.set(edge.target, indegree.get(edge.target) + 1)
-  }
-
-  const status = new Map(nodes.map(node => [node.id, { state: 'pending' }]))
-  const blocked = new Set()
-  const pending = new Set(nodes.filter(node => indegree.get(node.id) === 0).map(node => node.id))
-  const running = new Map()
-  const order = new Map(nodes.map((node, index) => [node.id, index]))
-
-  const sortPending = () => [...pending].sort((left, right) => {
-    const a = byId.get(left)
-    const b = byId.get(right)
-    return (a.position?.y ?? 0) - (b.position?.y ?? 0)
-      || (a.position?.x ?? 0) - (b.position?.x ?? 0)
-      || (order.get(left) ?? 0) - (order.get(right) ?? 0)
-  })
-
-  const markDescendantsBlocked = (failedId) => {
-    const failedName = byId.get(failedId)?.name ?? failedId
-    const queue = [...(successors.get(failedId) ?? [])]
-    const seen = new Set()
-    while (queue.length > 0) {
-      const id = queue.shift()
-      if (seen.has(id)) continue
-      seen.add(id)
-      const current = status.get(id)
-      if (current && (current.state === 'pending' || current.state === 'running')) {
-        status.set(id, { state: 'skipped', reason: `前驱节点「${failedName}」失败` })
-        pending.delete(id)
-        blocked.add(id)
-      }
-      for (const next of successors.get(id) ?? []) queue.push(next)
-    }
-  }
-
-  const finishCompleted = (id, output) => {
-    status.set(id, { state: 'completed', output })
-    for (const target of successors.get(id) ?? []) {
-      const next = (indegree.get(target) ?? 0) - 1
-      indegree.set(target, next)
-      if (next === 0 && !blocked.has(target) && status.get(target)?.state === 'pending') {
-        pending.add(target)
-      }
-    }
-  }
-
-  const finishFailed = (id, outcome) => {
-    status.set(id, {
-      state: 'failed',
-      error: outcome.error || '未知错误',
-      ...(outcome.partialOutput ? { partialOutput: outcome.partialOutput } : {}),
-    })
-    markDescendantsBlocked(id)
-  }
-
-  const launch = (node) => {
-    const preds = (predecessors.get(node.id) ?? []).map(id => ({
-      node: byId.get(id),
-      output: status.get(id)?.output ?? '',
-    }))
-    return executeNode(ctx, agent, { workflow, node, predecessors: preds, taskText, project, signal })
-      .then(outcome => ({ id: node.id, outcome }))
-      .catch(error => ({ id: node.id, outcome: { ok: false, error: formatError(error) } }))
-  }
-
+async function runWithCapacity(scheduler, fn, signal) {
   while (true) {
     throwIfAborted(signal)
-    for (const id of [...pending]) {
-      if (blocked.has(id) || status.get(id)?.state !== 'pending') pending.delete(id)
-    }
-
-    let capacityBlocked = false
-    while (pending.size > 0) {
-      const capacity = capacityOf(ctx, agent)
-      if (capacity.limit <= 0) {
-        for (const id of [...pending]) {
-          pending.delete(id)
-          finishFailed(id, { error: '子 Agent 并发容量不足，无法启动节点' })
-        }
-        break
-      }
-      // running.size covers our just-launched nodes even if the provider has not
-      // updated its capacity counter yet; capacity.running covers other agents.
-      const occupied = Math.max(capacity.running, running.size)
-      const slots = Math.max(0, Math.min(capacity.limit - occupied, pending.size))
-      if (slots <= 0) {
-        capacityBlocked = true
-        break
-      }
-      const ids = sortPending().slice(0, slots)
-      for (const id of ids) {
-        pending.delete(id)
-        const node = byId.get(id)
-        status.set(id, { state: 'running' })
-        running.set(id, launch(node))
-      }
-    }
-
-    if (running.size === 0) {
-      if (pending.size === 0) break
-      if (capacityBlocked) {
-        await delay(120, signal)
-        continue
-      }
-      break
-    }
-
-    const settled = await Promise.race([...running.values()])
-    running.delete(settled.id)
-    throwIfAborted(signal)
-    if (settled.outcome.capacity) {
-      status.set(settled.id, { state: 'pending' })
-      pending.add(settled.id)
+    const outcome = await scheduler.run(fn)
+    if (outcome?.capacity && !signal?.aborted) {
       await delay(120, signal)
       continue
     }
-    if (settled.outcome.aborted) {
-      status.set(settled.id, { state: 'failed', error: '已取消' })
-      markDescendantsBlocked(settled.id)
-      throw abortError(signal)
+    return outcome
+  }
+}
+
+function failedBranch(node, outcome) {
+  return {
+    id: node.id,
+    name: node.name,
+    role: node.role,
+    state: 'failed',
+    error: outcome.error || '未知错误',
+    ...(outcome.partialOutput ? { partialOutput: outcome.partialOutput } : {}),
+  }
+}
+
+/**
+ * Execute a workflow with the main Agent acting as captain. The captain is
+ * never spawned as a subagent: its direct reports are leaders and ordinary
+ * agents. Each leader's fixed ordinary children run first and report to the
+ * leader; the leader then runs as a real DSH subagent (with one extra
+ * delegation level) and may create additional temporary ordinary agents before
+ * returning its final report to the captain.
+ */
+export async function runWorkflow(ctx, agent, workflow, options = {}) {
+  const { project, taskText = '', signal } = options
+  const nodes = workflow.nodes ?? []
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const captain = nodes.find(node => node.role === 'captain')
+  if (!captain) {
+    return {
+      status: 'partial',
+      completed: [],
+      failed: [{ id: 'captain', error: '工作流缺少队长节点' }],
+      skipped: [],
+      sinks: [],
+      branches: [],
+      taskText,
     }
-    if (settled.outcome.ok) finishCompleted(settled.id, settled.outcome.output ?? '')
-    else finishFailed(settled.id, settled.outcome)
   }
 
-  throwIfAborted(signal)
+  const children = new Map(nodes.map(node => [node.id, []]))
+  for (const edge of workflow.edges ?? []) {
+    if (!byId.has(edge.source) || !byId.has(edge.target) || edge.source === edge.target) continue
+    children.get(edge.source).push(edge.target)
+  }
+  const topLevel = (children.get(captain.id) ?? [])
+    .map(id => byId.get(id))
+    .filter(node => node && node.role !== 'captain')
+  const topLevelIds = new Set(topLevel.map(node => node.id))
+
+  const status = new Map(nodes.map(node => [node.id, { state: 'pending' }]))
+  const branches = []
+  const scheduler = createSubagentScheduler(ctx, agent, signal)
+
+  const runNode = (node, prompt, maxDepth) => runWithCapacity(
+    scheduler,
+    () => executeNode(ctx, agent, { workflow, node, prompt, project, signal, maxDepth }),
+    signal,
+  )
+
+  const runWorker = async (worker, supervisor) => {
+    const prompt = buildWorkerPrompt({ workflow, worker, supervisor, taskText })
+    const outcome = await runNode(worker, prompt)
+    if (outcome.aborted) {
+      status.set(worker.id, { state: 'failed', error: '已取消' })
+      return { state: 'failed', error: '已取消', aborted: true }
+    }
+    if (outcome.ok) {
+      const output = outcome.output ?? ''
+      status.set(worker.id, { state: 'completed', output })
+      return { state: 'completed', output }
+    }
+    const error = outcome.error || '未知错误'
+    status.set(worker.id, { state: 'failed', error, ...(outcome.partialOutput ? { partialOutput: outcome.partialOutput } : {}) })
+    return { state: 'failed', error, ...(outcome.partialOutput ? { partialOutput: outcome.partialOutput } : {}) }
+  }
+
+  const runLeaderBranch = async (leader) => {
+    const workers = (children.get(leader.id) ?? [])
+      .map(id => byId.get(id))
+      .filter(node => node && node.role === 'worker')
+    const workerOutcomes = await Promise.all(workers.map(worker => runWorker(worker, leader)))
+    throwIfAborted(signal)
+    if (workerOutcomes.some(outcome => outcome.aborted)) throw abortError(signal)
+
+    const workerResults = workers.map((worker, index) => ({ id: worker.id, ...workerOutcomes[index] }))
+    const prompt = buildLeaderPrompt({ workflow, leader, captain, workers, workerResults, taskText })
+    // Leader depth is 1; maxDepth 2 lets it create temporary ordinary children.
+    const outcome = await runNode(leader, prompt, 2)
+    if (outcome.aborted) {
+      status.set(leader.id, { state: 'failed', error: '已取消' })
+      throw abortError(signal)
+    }
+    const childReports = workers.map((worker, index) => ({
+      id: worker.id,
+      name: worker.name,
+      role: 'worker',
+      ...workerOutcomes[index],
+    }))
+    if (outcome.ok) {
+      const output = outcome.output ?? ''
+      status.set(leader.id, { state: 'completed', output })
+      return {
+        id: leader.id,
+        name: leader.name,
+        role: 'leader',
+        state: 'completed',
+        output,
+        children: childReports,
+      }
+    }
+    const error = outcome.error || '未知错误'
+    status.set(leader.id, { state: 'failed', error, ...(outcome.partialOutput ? { partialOutput: outcome.partialOutput } : {}) })
+    return {
+      id: leader.id,
+      name: leader.name,
+      role: 'leader',
+      state: 'failed',
+      error,
+      ...(outcome.partialOutput ? { partialOutput: outcome.partialOutput } : {}),
+      children: childReports,
+    }
+  }
+
+  const runTopBranch = async (node) => {
+    if (node.role === 'leader') return runLeaderBranch(node)
+    const outcome = await runWorker(node, captain)
+    if (outcome.aborted) throw abortError(signal)
+    return {
+      id: node.id,
+      name: node.name,
+      role: node.role,
+      ...outcome,
+      children: [],
+    }
+  }
+
+  try {
+    const results = await Promise.all(topLevel.map(async node => {
+      try {
+        return await runTopBranch(node)
+      } catch (error) {
+        if (signal?.aborted) throw error
+        const outcome = { ok: false, error: formatError(error) }
+        status.set(node.id, { state: 'failed', error: outcome.error })
+        return failedBranch(node, outcome)
+      }
+    }))
+    throwIfAborted(signal)
+    branches.push(...results)
+  } finally {
+    scheduler.dispose()
+  }
+
   const completed = []
   const failed = []
   const skipped = []
   for (const node of nodes) {
+    if (node.role === 'captain') continue
     const current = status.get(node.id)
     if (current?.state === 'completed') {
       completed.push({ id: node.id, output: current.output ?? '' })
@@ -370,18 +491,29 @@ export async function runWorkflow(ctx, agent, workflow, options = {}) {
         error: current.error || '未知错误',
         ...(current.partialOutput ? { partialOutput: current.partialOutput } : {}),
       })
-    } else if (current?.state === 'skipped') {
-      skipped.push({ id: node.id, reason: current.reason || '前驱节点失败' })
+    } else {
+      skipped.push({ id: node.id, reason: topLevelIds.has(node.id) ? '未执行' : '未连接到队长或上级领队' })
     }
   }
-  const sinks = nodes.filter(node => (successors.get(node.id) ?? []).length === 0).map(node => node.id)
   return {
     status: failed.length > 0 || skipped.length > 0 ? 'partial' : 'success',
     completed,
     failed,
     skipped,
-    sinks,
+    sinks: topLevel.map(node => node.id),
+    branches,
+    taskText,
   }
+}
+
+/**
+ * Hand a completed workflow report to the main Agent as a new turn. Used by
+ * `/workflow`, which executes in the command plane rather than `agent/pre-step`.
+ */
+export function submitWorkflowResultToAgent(agent, { workflow, execution, taskText = '' }) {
+  const message = createWorkflowResultMessage({ workflow, execution, taskText })
+  agent.followup(message)
+  return message
 }
 
 /**
@@ -435,7 +567,7 @@ export async function handlePreStep(ctx, payload, next) {
   throwIfAborted(signal)
   const base = await next()
   if (base?.kind !== 'enter') return base
-  const resultMessage = createWorkflowResultMessage({ workflow: chosen, execution })
+  const resultMessage = createWorkflowResultMessage({ workflow: chosen, execution, taskText })
   return {
     ...base,
     messages: [...base.messages, resultMessage],

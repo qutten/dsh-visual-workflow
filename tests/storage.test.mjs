@@ -4,9 +4,14 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  deleteDraft,
   deleteWorkflow,
+  draftsDir,
   listWorkflows,
+  loadDraft,
   loadRunnableWorkflows,
+  normalizeWorkflow,
+  saveDraft,
   saveWorkflow,
   validateWorkflow,
   workflowsDir,
@@ -19,6 +24,7 @@ function node(id, name, overrides = {}) {
   return {
     id,
     name,
+    role: 'worker',
     instruction: `${name} 的指令`,
     provider: 'deepseek-official',
     model: 'deepseek-flash',
@@ -34,8 +40,8 @@ function workflow(overrides = {}) {
     id: 'wf-test',
     name: '测试工作流',
     description: '',
-    nodes: [node('a', 'A'), node('b', 'B')],
-    edges: [{ id: 'e1', source: 'a', target: 'b' }],
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'leader' })],
+    edges: [{ id: 'e1', source: 'a', target: 'b', sourcePort: 'bottom' }],
     viewport: { x: 0, y: 0, zoom: 1 },
     ...overrides,
   }
@@ -48,20 +54,24 @@ async function makeTempProject(t) {
   return dir
 }
 
-test('validateWorkflow accepts a DAG and rejects cycles and missing node fields', () => {
+test('validateWorkflow accepts a hierarchical DAG and rejects cycles and missing fields', () => {
   const valid = validateWorkflow(workflow({
-    nodes: [node('a', 'A'), node('b', 'B'), node('c', 'C'), node('d', 'D')],
+    nodes: [
+      node('a', 'A', { role: 'captain' }),
+      node('b', 'B', { role: 'leader' }),
+      node('c', 'C', { role: 'leader' }),
+      node('d', 'D', { role: 'worker' }),
+    ],
     edges: [
-      { id: 'e1', source: 'a', target: 'b' },
-      { id: 'e2', source: 'a', target: 'c' },
-      { id: 'e3', source: 'b', target: 'd' },
-      { id: 'e4', source: 'c', target: 'd' },
+      { id: 'e1', source: 'a', target: 'b', sourcePort: 'bottom' },
+      { id: 'e2', source: 'a', target: 'c', sourcePort: 'right' },
+      { id: 'e3', source: 'b', target: 'd', sourcePort: 'bottom' },
     ],
   }))
   assert.equal(valid.ok, true)
 
   const cyclic = validateWorkflow(workflow({
-    nodes: [node('a', 'A'), node('b', 'B'), node('c', 'C')],
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'leader' }), node('c', 'C', { role: 'worker' })],
     edges: [
       { id: 'e1', source: 'a', target: 'b' },
       { id: 'e2', source: 'b', target: 'c' },
@@ -72,12 +82,92 @@ test('validateWorkflow accepts a DAG and rejects cycles and missing node fields'
   assert.match(cyclic.errors.join('\n'), /循环依赖/)
 
   const incomplete = validateWorkflow(workflow({
-    nodes: [node('a', 'A', { instruction: '   ', model: '' })],
+    nodes: [node('a', 'A', { role: 'captain', instruction: '   ', model: '' })],
     edges: [],
   }))
   assert.equal(incomplete.ok, false)
   assert.match(incomplete.errors.join('\n'), /缺少指令/)
   assert.match(incomplete.errors.join('\n'), /缺少模型/)
+})
+
+test('role rules enforce one captain, upward reporting edges, and reachability', () => {
+  const twoCaptains = validateWorkflow(workflow({
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'captain' })],
+    edges: [],
+  }))
+  assert.equal(twoCaptains.ok, false)
+  assert.match(twoCaptains.errors.join('\n'), /只能有一个队长/)
+
+  const noCaptain = validateWorkflow(workflow({
+    nodes: [node('a', 'A', { role: 'leader' }), node('b', 'B', { role: 'worker' })],
+    edges: [{ id: 'e1', source: 'a', target: 'b' }],
+  }))
+  assert.equal(noCaptain.ok, false)
+  assert.match(noCaptain.errors.join('\n'), /需要一个队长/)
+
+  const workerOut = validateWorkflow(workflow({
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'worker' }), node('c', 'C', { role: 'worker' })],
+    edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],
+  }))
+  assert.equal(workerOut.ok, false)
+  assert.match(workerOut.errors.join('\n'), /普通 Agent.*不能作为连线起点/)
+
+  const toCaptain = validateWorkflow(workflow({
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'leader' })],
+    edges: [{ id: 'e1', source: 'b', target: 'a' }],
+  }))
+  assert.equal(toCaptain.ok, false)
+  assert.match(toCaptain.errors.join('\n'), /不能把.*连到队长/)
+
+  const leaderToLeader = validateWorkflow(workflow({
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'leader' }), node('c', 'C', { role: 'leader' })],
+    edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],
+  }))
+  assert.equal(leaderToLeader.ok, false)
+  assert.match(leaderToLeader.errors.join('\n'), /不能直接连接另一个领队/)
+
+  const unreachable = validateWorkflow(workflow({
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'leader' }), node('c', 'C', { role: 'worker' })],
+    edges: [{ id: 'e1', source: 'b', target: 'c' }],
+  }))
+  assert.equal(unreachable.ok, false)
+  assert.match(unreachable.errors.join('\n'), /未连接到队长/)
+})
+
+test('legacy role-less workflows migrate to captain, leader, and worker roles', () => {
+  const legacy = {
+    version: 1,
+    id: 'wf-legacy',
+    name: '旧版工作流',
+    nodes: [
+      { id: 'a', name: 'A', instruction: 'A', provider: 'p', model: 'm', position: { x: 0, y: 0 } },
+      { id: 'b', name: 'B', instruction: 'B', provider: 'p', model: 'm', position: { x: 0, y: 0 } },
+      { id: 'c', name: 'C', instruction: 'C', provider: 'p', model: 'm', position: { x: 0, y: 0 } },
+    ],
+    edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],
+  }
+  const normalized = normalizeWorkflow(legacy)
+  assert.deepEqual(normalized.workflow.nodes.map(item => item.role), ['captain', 'leader', 'worker'])
+  const validation = validateWorkflow(normalized.workflow, normalized.errors)
+  assert.equal(validation.ok, true)
+})
+
+test('sourcePort and roles round-trip through save and list', async (t) => {
+  const project = await makeTempProject(t)
+  const saved = await saveWorkflow(project, workflow({
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'leader' }), node('c', 'C', { role: 'worker' })],
+    edges: [
+      { id: 'e1', source: 'a', target: 'b', sourcePort: 'bottom' },
+      { id: 'e2', source: 'b', target: 'c', sourcePort: 'right' },
+    ],
+  }))
+  assert.equal(saved.ok, true)
+  const disk = JSON.parse(await fs.readFile(path.join(workflowsDir(project), 'wf-test.json'), 'utf8'))
+  assert.equal(disk.nodes[0].role, 'captain')
+  assert.equal(disk.edges[0].sourcePort, 'bottom')
+  const listed = await listWorkflows(project)
+  assert.equal(listed.workflows[0].nodes[0].role, 'captain')
+  assert.equal(listed.workflows[0].edges[0].sourcePort, 'bottom')
 })
 
 test('saveWorkflow writes one JSON file, lists it, and deletes it', async (t) => {
@@ -112,7 +202,7 @@ test('invalid edits do not overwrite the last valid workflow on disk', async (t)
 
   const invalid = await saveWorkflow(project, workflow({
     fileName: saved.fileName,
-    nodes: [node('a', 'A', { instruction: '' }), node('b', 'B')],
+    nodes: [node('a', 'A', { role: 'captain', instruction: '' }), node('b', 'B', { role: 'leader' })],
   }))
   assert.equal(invalid.ok, false)
   assert.match(invalid.errors.join('\n'), /缺少指令/)
@@ -148,4 +238,37 @@ test('saveWorkflow rejects unsafe file names and duplicate workflow ids', async 
   const second = await saveWorkflow(project, workflow({ id: 'wf-dup', fileName: 'other.json' }))
   assert.equal(second.ok, false)
   assert.match(second.errors.join('\n'), /ID 与现有文件/)
+})
+
+test('captain drafts stay outside runnable workflows until promoted', async (t) => {
+  const project = await makeTempProject(t)
+  const draft = workflow({ id: 'wf-draft', name: '队长草稿' })
+  const saved = await saveDraft(project, draft)
+  assert.equal(saved.ok, true)
+  assert.equal(saved.draft, true)
+  assert.ok(saved.fileName.endsWith('.json'))
+
+  const listed = await listWorkflows(project)
+  assert.equal(listed.workflows.length, 0)
+  const runnable = await loadRunnableWorkflows(project)
+  assert.equal(runnable.workflows.length, 0)
+
+  const loaded = await loadDraft(project, 'wf-draft')
+  assert.equal(loaded.ok, true)
+  assert.equal(loaded.workflow.name, '队长草稿')
+  assert.equal(loaded.workflow.nodes[0].role, 'captain')
+  assert.equal(loaded.workflow.edges[0].sourcePort, 'bottom')
+
+  const invalid = await saveDraft(project, workflow({
+    id: 'wf-draft-invalid',
+    nodes: [node('a', 'A', { role: 'captain' }), node('b', 'B', { role: 'captain' })],
+    edges: [],
+  }))
+  assert.equal(invalid.ok, false)
+  assert.match(invalid.errors.join('\n'), /只能有一个队长/)
+
+  const deleted = await deleteDraft(project, 'wf-draft')
+  assert.equal(deleted.ok, true)
+  assert.equal((await loadDraft(project, 'wf-draft')).missing, true)
+  assert.equal((await fs.readdir(draftsDir(project))).length, 0)
 })

@@ -4,7 +4,7 @@
 
 ## 目标
 
-实现并维护 `@local/dsh-visual-workflow`：一个在 DeepSeek Harness 左侧栏提供固定入口的可视化 Workflow 插件，支持画布编辑、项目内 JSON 自动保存、每次用户新消息时询问是否使用，并按 DAG 并行运行真实 DSH 子 Agent。
+实现并维护 `@local/dsh-visual-workflow`：一个在 DeepSeek Harness 左侧栏提供固定入口的可视化 Workflow 插件，支持 SVG 矢量画布、三级 Agent（队长/领队/普通）、项目内 JSON 自动保存、普通新消息询问、`/workflow` 指令、自动建流与右侧栏预览，并按层级运行真实 DSH 子 Agent 把汇报交回主 Agent（队长）。
 
 ## 硬性约束
 
@@ -12,19 +12,23 @@
 - Git 只跟踪源码、测试、文档与静态资源；`.dsh/`、`.tmp/`、`node_modules/` 等运行时或临时数据不提交。
 - 不修改 DSH 安装目录，不修改 profile 的 `package.json` 或 `cordis.patch.yml`；安装和启用只通过 `plugin_manager`。
 - 运行中的 DSH 版本是 `0.4.0-alpha.1`，接口以该版本的源码和 `cordis_inspect` 为准。
-- 工作流文件只能位于项目内 `.dsh/workflows/*.json`，每个 workflow 一个 JSON。
-- 只有有效图才会落盘；存在未填写指令、缺少模型、循环依赖等问题时保留磁盘上的最后一个有效版本，并在界面显示未保存原因。
+- 工作流文件只能位于项目内 `.dsh/workflows/*.json`，每个 workflow 一个 JSON；队长修改草稿位于 `.dsh/workflows/.drafts/*.json`，未经用户批准不得覆盖可运行版本。
+- 只有有效图才会落盘；存在未填写指令、缺少模型、缺少/多个队长、非法层级连线、不可达节点、循环依赖等问题时保留磁盘上的最后一个有效版本，并在界面显示未保存原因。
+- 每个非空 workflow 恰好一个队长（captain）；队长由当前对话主 Agent 担任，不通过 `startActivation` 启动，直接向用户生成最终回复。
+- 领队（leader）与普通（worker）节点必须是真实 DSH 子 Agent（`ctx.subagents.startActivation`）；领队激活传 `maxDepth=2`，允许其通过 `subagent` + `wait_agent` 临时创建普通 Agent。
+- 图方向是指令方向：`captain -> leader/worker`、`leader -> worker`；不允许连向队长、普通节点出边、领队直连领队，所有非队长节点必须从队长可达。
 - 聊天调用只对主会话中用户直接发送的新消息触发（包括忙碌时的 steering 消息）；子 Agent 会话、非用户来源和已处理过的同一条消息不触发。
-- 节点运行必须是真实 DSH 子 Agent（`ctx.subagents.startActivation`），不是直接调用模型。
-- 结果回流必须保留原始用户任务，并交给主 Agent 继续生成最终回复。
+- `/workflow`：已有可用 workflow 时弹列表选择；没有时由当前模型生成并保存草稿、打开右侧栏预览、询问是否执行；不执行时保留草稿。
+- 队长工具 `workflow_manage`：`save` 先写草稿，再主动询问是否使用修改后的版本；拒绝时保留草稿、不覆盖当前版本。
+- 画布必须保持整张 SVG 矢量渲染；右侧栏预览复用同一矢量组件，样式表需在客户端插件级注入并随卸载清理。
 
 ## 目录约定
 
-- `src/host/`：宿主端插件入口、存储校验、模型目录、DAG 执行器。
+- `src/host/`：插件入口、存储与角色校验、模型目录、分层执行器、提示词、`/workflow` 命令、自动建流器、队长工具、UI 事件桥。
 - `src/client/`：浏览器端单文件模块 `client.js`，由 DSH 客户端加载。
 - `locale/`：插件元数据与界面语言文件。
 - `assets/`：插件图标。
-- `docs/`：索引、主文档、插件详情页。
+- `docs/`：索引、主文档、插件详情页与验证截图。
 - `tests/`：Node 内置测试运行器测试。
 - `scripts/`：一次性验证或维护脚本。
 - `refs/`：参考资料。
@@ -34,5 +38,5 @@
 ## 验证要求
 
 - 修改后运行 `npm test` 和 `npm run check`。
-- 安装后用 `cordis_inspect` 检查插件行激活状态，并在真实 DSH 页面验证侧栏入口、画布交互、自动保存和聊天调用。
+- 安装/重载后用 `cordis_inspect` 或 `plugin_manager` 检查插件行、工具与槽位激活状态，并在真实 DSH 页面验证 SVG 画布、底部连线、角色限制、自动保存、`/workflow`、右侧栏预览与聊天调用。
 - 未实际运行的验证不得写成已通过。

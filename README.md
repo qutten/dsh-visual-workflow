@@ -1,24 +1,32 @@
 # 可视化 Workflow 插件
 
-`@local/dsh-visual-workflow` 是 DeepSeek Harness 的本地插件：在左侧栏提供固定的 **Workflow** 入口，用画布编辑多 Agent 工作流，并在主会话每次收到用户新消息时询问是否使用。
+`@local/dsh-visual-workflow` 是 DeepSeek Harness 的本地插件：在左侧栏提供固定的 **Workflow** 入口，用 SVG 矢量画布编辑三级 Agent 工作流，并通过 `/workflow` 或普通新消息调用。
 
-![Workflow 画布](docs/images/workflow-editor.png)
+![Workflow 矢量画布](docs/images/workflow-editor.png)
 
 ## 功能
 
-- 左侧栏固定入口，点击进入画布页面。
-- 左侧固定项目与 workflow 列表，支持新建、切换、重命名（顶部名称输入框）和删除。
-- 右上角悬浮窗“创建 Agent”；右键画布或节点也可创建。
-- 节点拖动、画布平移、滚轮缩放、重置视图。
-- 连线支持两种左键手势：从输出圆点拖到目标节点；先点输出圆点，再点目标节点。`Esc` 取消。
-- 自动拦截会形成环的连线并提示。
-- 右侧属性面板配置节点名称、指令、模型、思考等级；模型列表来自 DSH 当前可用目录。
-- 项目内 `.dsh/workflows/<id>.json` 自动保存（500ms 防抖），仅有效图落盘；无效编辑在界面显示原因，不覆盖最后一个有效版本。
-- 每次主会话收到用户直接发送的新消息（含忙碌时的 steering 消息）时，列出项目内可用 workflow，可选择其中一个或“不使用”。
-- 选中 workflow 后按 DAG 并行运行真实 DSH 子 Agent：等待全部直接前驱、自动拼接原始任务与前驱输出、使用节点配置的模型和思考等级。
-- 成功时把所有末端节点输出汇总给主 Agent 继续生成最终回复；节点失败时只阻断其下游，独立分支继续完成，失败与已完成结果一并交回主 Agent。
+- 左侧栏固定入口；左侧项目与 workflow 列表支持新建、切换、重命名和删除。
+- **三级 Agent**：
+  - **队长（captain）**：由当前对话的主 Agent 担任，直接面向用户汇报；每个非空 workflow 只允许一个队长，不会作为子 Agent 启动。
+  - **领队（leader）**：真实 DSH 子 Agent，接受队长指令；先审阅固定普通 Agent 的汇报，再作为 `maxDepth=2` 的子 Agent 运行，可临时创建普通 Agent 协助，最后向队长提交报告。
+  - **普通（worker）**：真实 DSH 子 Agent，向领队或队长负责，完成分配的职责并提交结果。
+- **SVG 矢量画布**：节点、文字、角色徽标、端口、箭头、网格全部由单个 `<svg>` 绘制，缩放保持清晰。
+- **创建入口**：右上角悬浮窗提供“创建队长 / 创建领队 / 创建普通 Agent”；右键画布或节点也可创建。已有队长时“创建队长”自动禁用。
+- **连线**：每个节点右侧和底部各有一个输出圆点。可拖拽到目标节点，也可先点圆点再点目标节点；`Esc` 取消。
+- **层级与 DAG 校验**：唯一队长、无环、普通节点无出边、不能连向队长、领队不能直连领队、所有非队长节点必须从队长可达。
+- **属性面板**：配置角色、名称、指令、模型、思考等级；模型列表来自 DSH 当前可用目录。
+- **自动保存**：项目内 `.dsh/workflows/<id>.json`（500ms 防抖），仅有效图落盘；无效编辑显示原因，不覆盖最后一个有效版本。
+- **普通新消息调用**：主会话每次收到用户直接发送的新消息（含 steering）时弹出 workflow 列表，可选择其中一个或“不使用”。
+- **`/workflow [任务]` 指令**：
+  - 已有可用 workflow：弹出列表选择后立即执行。
+  - 没有可用 workflow：由当前对话模型作为队长自动创建 workflow，保存草稿，打开右侧栏矢量预览，并询问是否执行；选择“保留草稿，暂不执行”会保留该 workflow。
+- **队长工具 `workflow_manage`**：主 Agent（队长）可 `list` / `get` / `save` workflow。`save` 先静默写入 `.dsh/workflows/.drafts/` 草稿，再主动询问用户是否使用修改后的版本；批准后落盘并立即运行，拒绝则保留草稿、不覆盖当前版本。
+- **执行与汇报**：固定普通 Agent 先并行运行并向领队汇报；领队随后运行并可动态创建临时普通 Agent；最终汇报交回主 Agent（队长），由队长直接生成用户可见的最终回复。失败会如实上报，独立分支继续执行。
 
-![聊天中运行 workflow](docs/images/chat-workflow-result.png)
+![自动建流与右侧栏预览](docs/images/chat-workflow-preview.png)
+
+![队长（主 Agent）汇报最终结果](docs/images/chat-workflow-result.png)
 
 ## 安装
 
@@ -26,6 +34,12 @@
 
 ```text
 plugin_manager action=install_bundle target="C:\Users\maipp\Pictures\插件"
+```
+
+如果是原地更新已有安装，可让插件重新加载：
+
+```text
+plugin_manager action=set_plugin target="include:visual-workflow" enabled=true
 ```
 
 安装后刷新 DSH 页面，左侧栏会出现 **Workflow** 入口。
@@ -37,12 +51,12 @@ npm test
 npm run check
 ```
 
-当前结果：12 项 Node 测试全部通过；`npm run check` 通过；隔离 DSH Web 0.4.0-alpha.1 实例中的编辑器交互测试与聊天集成测试通过。
+当前结果：28 项 Node 测试全部通过；`npm run check` 通过；隔离 DSH Web 0.4.0-alpha.1 实例完成矢量编辑器、`/workflow` 自动建流与右侧栏预览、已有 workflow 列表选择、普通新消息触发 workflow 的端到端验证。
 
 ## 目录
 
-- `src/host/`：宿主端入口、JSON 存储校验、模型目录、DAG 执行器。
-- `src/client/`：浏览器端单文件模块 `client.js`。
+- `src/host/`：插件入口、存储与角色校验、模型目录、分层执行器、提示词、`/workflow` 命令、自动建流器、队长工具、UI 事件桥。
+- `src/client/`：浏览器端单文件模块 `client.js`（SVG 画布、三级角色、右侧栏预览、UI 桥）。
 - `locale/`、`assets/`：插件元数据与图标。
 - `docs/`：导航、项目文档、插件详情页与验证截图。
 - `tests/`：Node 内置测试运行器测试。

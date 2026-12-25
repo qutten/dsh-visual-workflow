@@ -27,6 +27,7 @@ function makeNode(id, name, overrides = {}) {
   return {
     id,
     name,
+    role: 'worker',
     instruction: `请完成 ${name} 的职责`,
     provider: 'deepseek-official',
     model: `model-${id}`,
@@ -39,9 +40,9 @@ function makeNode(id, name, overrides = {}) {
 function makeWorkflow(nodes, edges, overrides = {}) {
   return {
     version: 1,
-    id: 'wf-diamond',
-    name: '菱形测试流',
-    description: '测试并行',
+    id: 'wf-hierarchy',
+    name: '层级测试流',
+    description: '测试队长、领队与普通 Agent',
     nodes,
     edges: edges.map((edge, index) => ({ id: `e${index}`, ...edge })),
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -68,6 +69,7 @@ function makeAgent(project, overrides = {}) {
         origin: undefined,
         delegationDepth: 0,
       },
+      deriveMessages: () => [],
     },
     model: {
       current: () => ({ provider: 'deepseek-official', model: 'model-a', reasoningEffort: 'medium' }),
@@ -87,7 +89,7 @@ function makeFakeRuntime({ project, behaviors, capacityLimit = 8, answer = (ques
     maxActiveSubagents: capacityLimit,
     getProvider(name) {
       if (name !== 'spawn') return undefined
-      return { name: 'spawn', capabilities: { agentOptions: true }, continuable: true }
+      return { name: 'spawn', capabilities: { agentOptions: true, depthLimit: true }, continuable: true }
     },
     capacityOf() {
       return { running: active.size, limit: capacityLimit }
@@ -172,25 +174,42 @@ function preStepPayload(agent, overrides = {}) {
   }
 }
 
-test('asks once and runs a diamond DAG with parallel branches and automatic prompt injection', async (t) => {
-  const project = await makeProject(t)
-  const wf = makeWorkflow(
-    [makeNode('a', 'A'), makeNode('b', 'B'), makeNode('c', 'C'), makeNode('d', 'D')],
+function hierarchicalWorkflow(overrides = {}) {
+  return makeWorkflow(
     [
-      { source: 'a', target: 'b' },
-      { source: 'a', target: 'c' },
-      { source: 'b', target: 'd' },
-      { source: 'c', target: 'd' },
+      makeNode('cap', '队长', { role: 'captain', instruction: '你是队长，负责综合汇报。' }),
+      makeNode('leadA', 'leadA', { role: 'leader', instruction: '领队A负责分配调研任务。' }),
+      makeNode('leadB', 'leadB', { role: 'leader', instruction: '领队B负责分配验证任务。' }),
+      makeNode('w1', 'W1', { role: 'worker', instruction: '完成 W1。' }),
+      makeNode('w2', 'W2', { role: 'worker', instruction: '完成 W2。' }),
+      makeNode('w3', 'W3', { role: 'worker', instruction: '完成 W3。' }),
+      makeNode('w4', 'W4', { role: 'worker', instruction: '直接向队长汇报 W4。' }),
     ],
+    [
+      { source: 'cap', target: 'leadA', sourcePort: 'bottom' },
+      { source: 'cap', target: 'leadB', sourcePort: 'bottom' },
+      { source: 'cap', target: 'w4', sourcePort: 'bottom' },
+      { source: 'leadA', target: 'w1', sourcePort: 'bottom' },
+      { source: 'leadA', target: 'w2', sourcePort: 'bottom' },
+      { source: 'leadB', target: 'w3', sourcePort: 'bottom' },
+    ],
+    overrides,
   )
+}
+
+test('asks once, runs leaders and workers hierarchically, and injects the captain report', async (t) => {
+  const project = await makeProject(t)
+  const wf = hierarchicalWorkflow()
   assert.equal((await saveWorkflow(project, wf)).ok, true)
   const runtime = makeFakeRuntime({
     project,
     behaviors: {
-      A: { delayMs: 5, output: 'A-out' },
-      B: { delayMs: 60, output: 'B-out' },
-      C: { delayMs: 60, output: 'C-out' },
-      D: { delayMs: 5, output: 'D-out' },
+      W1: { delayMs: 45, output: 'W1-out' },
+      W2: { delayMs: 45, output: 'W2-out' },
+      W3: { delayMs: 35, output: 'W3-out' },
+      W4: { delayMs: 10, output: 'W4-out' },
+      leadA: { delayMs: 50, output: 'LeadA-report' },
+      leadB: { delayMs: 50, output: 'LeadB-report' },
     },
   })
   const agent = makeAgent(project)
@@ -208,32 +227,54 @@ test('asks once and runs a diamond DAG with parallel branches and automatic prom
   assert.equal(runtime.asked.length, 1)
   assert.equal(nextCalled, 1)
   assert.equal(runtime.asked[0].questions[0].options.at(-1).label, NO_WORKFLOW_LABEL)
-  assert.ok(runtime.asked[0].questions[0].options.some(option => option.label === '使用：菱形测试流'))
-  assert.equal(runtime.started.length, 4)
-  assert.equal(runtime.maxActive, 2)
+  assert.ok(runtime.asked[0].questions[0].options.some(option => option.label === '使用：层级测试流'))
+  assert.match(runtime.asked[0].questions[0].detail, /主 Agent 担任/)
 
-  const starts = Object.fromEntries(runtime.started.map(item => [item.nodeName, runtime.events.indexOf(`start:${item.nodeName}`)]))
-  const ends = Object.fromEntries(runtime.started.map(item => [item.nodeName, runtime.events.indexOf(`end:${item.nodeName}`)]))
-  assert.ok(starts.A < starts.B && starts.A < starts.C)
-  assert.ok(starts.B < ends.C && starts.C < ends.B, 'B and C must overlap in time')
-  assert.ok(starts.D > ends.B && starts.D > ends.C, 'D must wait for both B and C')
+  const startedNames = runtime.started.map(item => item.nodeName)
+  assert.ok(!startedNames.includes('队长'), 'captain is the main Agent and must not be spawned as a subagent')
+  assert.equal(runtime.started.length, 6)
+  assert.ok(runtime.maxActive >= 2, 'independent branches and workers should overlap')
 
-  const byName = Object.fromEntries(runtime.started.map(item => [item.nodeName, item.spec]))
-  assert.equal(byName.A.delivery, 'caller')
-  assert.equal(byName.A.cwd, project)
-  assert.equal(byName.A.parent, agent)
-  assert.deepEqual(byName.B.agentOptions, {
+  const byName = Object.fromEntries(runtime.started.flatMap(item => [[item.nodeName, item.spec], [item.nodeName.toLowerCase(), item.spec]]))
+  const starts = Object.fromEntries(runtime.started.flatMap(item => [[item.nodeName, runtime.events.indexOf(`start:${item.nodeName}`)], [item.nodeName.toLowerCase(), runtime.events.indexOf(`start:${item.nodeName}`)]]))
+  const ends = Object.fromEntries(runtime.started.flatMap(item => [[item.nodeName, runtime.events.indexOf(`end:${item.nodeName}`)], [item.nodeName.toLowerCase(), runtime.events.indexOf(`end:${item.nodeName}`)]]))
+  assert.ok(starts.w1 < ends.w2 && starts.w2 < ends.w1, 'W1 and W2 should run in parallel')
+  assert.ok(starts.leadA > ends.w1 && starts.leadA > ends.w2, 'leader waits for its fixed workers')
+  assert.ok(starts.leadB > ends.w3, 'leader waits for its fixed worker')
+  assert.ok(starts.leadA < ends.leadB && starts.leadB < ends.leadA, 'independent leaders should overlap')
+
+  for (const name of ['leadA', 'leadB', 'w1', 'w2', 'w3', 'w4']) {
+    assert.equal(byName[name].delivery, 'caller')
+    assert.equal(byName[name].cwd, project)
+    assert.equal(byName[name].parent, agent)
+  }
+  assert.equal(byName.leadA.maxDepth, 2)
+  assert.equal(byName.leadB.maxDepth, 2)
+  assert.equal(byName.w1.maxDepth, undefined)
+  assert.equal(byName.w4.maxDepth, undefined)
+  assert.deepEqual(byName.w1.agentOptions, {
     provider: 'deepseek-official',
-    model: 'model-b',
+    model: 'model-w1',
     reasoningEffort: 'high',
   })
-  const promptA = byName.A.prompt[0].text
-  assert.match(promptA, /请完成本次任务/)
-  assert.match(promptA, /请完成 A 的职责/)
-  const promptD = byName.D.prompt[0].text
-  assert.match(promptD, /B-out/)
-  assert.match(promptD, /C-out/)
-  assert.match(promptD, /请完成本次任务/)
+
+  const promptW1 = byName.w1.prompt[0].text
+  assert.match(promptW1, /普通 Agent/)
+  assert.match(promptW1, /领队A负责分配调研任务/)
+  assert.match(promptW1, /完成 W1/)
+  assert.match(promptW1, /请完成本次任务/)
+
+  const promptLeadA = byName.leadA.prompt[0].text
+  assert.match(promptLeadA, /W1-out/)
+  assert.match(promptLeadA, /W2-out/)
+  assert.match(promptLeadA, /subagent/)
+  assert.match(promptLeadA, /wait_agent/)
+  assert.match(promptLeadA, /临时创建普通 Agent/)
+  assert.match(promptLeadA, /你是队长，负责综合汇报/)
+
+  const promptW4 = byName.w4.prompt[0].text
+  assert.match(promptW4, /队长/)
+  assert.match(promptW4, /你是队长，负责综合汇报/)
 
   assert.equal(decision.kind, 'enter')
   assert.equal(decision.messages.length, 2)
@@ -242,19 +283,31 @@ test('asks once and runs a diamond DAG with parallel branches and automatic prom
   assert.equal(injected.role, 'user')
   assert.equal(injected.source.kind, 'visual-workflow')
   const resultText = injected.content[0].text
-  assert.match(resultText, /最终结果（末端节点）/)
-  assert.match(resultText, /D-out/)
-  assert.doesNotMatch(resultText, /B-out/)
+  assert.match(resultText, /你是可视化工作流「层级测试流」的队长/)
+  assert.match(resultText, /直接面向用户生成最终回复/)
+  assert.match(resultText, /队长职责/)
+  assert.match(resultText, /LeadA-report/)
+  assert.match(resultText, /LeadB-report/)
+  assert.match(resultText, /W1-out/)
+  assert.match(resultText, /W4-out/)
+  assert.match(resultText, /所有分支均已完成/)
 })
 
-test('a failed node blocks only its descendants while an independent branch completes', async (t) => {
+test('worker failure is reported to its leader while an independent leader failure is reported to the captain', async (t) => {
   const project = await makeProject(t)
   const wf = makeWorkflow(
-    [makeNode('a', 'A'), makeNode('b', 'B'), makeNode('c', 'C'), makeNode('d', 'D')],
     [
-      { source: 'a', target: 'b' },
-      { source: 'a', target: 'c' },
-      { source: 'b', target: 'd' },
+      makeNode('cap', '队长', { role: 'captain', instruction: '汇总并如实汇报。' }),
+      makeNode('leadA', 'leadA', { role: 'leader', instruction: '领队A负责补救并汇报。' }),
+      makeNode('leadB', 'leadB', { role: 'leader', instruction: '领队B负责验证。' }),
+      makeNode('w1', 'W1', { role: 'worker', instruction: '完成 W1。' }),
+      makeNode('w2', 'W2', { role: 'worker', instruction: '完成 W2。' }),
+    ],
+    [
+      { source: 'cap', target: 'leadA' },
+      { source: 'cap', target: 'leadB' },
+      { source: 'leadA', target: 'w1' },
+      { source: 'leadB', target: 'w2' },
     ],
     { id: 'wf-failure', name: '失败测试流' },
   )
@@ -262,10 +315,10 @@ test('a failed node blocks only its descendants while an independent branch comp
   const runtime = makeFakeRuntime({
     project,
     behaviors: {
-      A: { delayMs: 5, output: 'A-out' },
-      B: { delayMs: 20, output: 'B-partial', stopReason: 'error', diagnostic: 'B boom' },
-      C: { delayMs: 50, output: 'C-out' },
-      D: { output: 'D-should-not-run' },
+      W1: { delayMs: 10, output: 'W1-partial', stopReason: 'error', diagnostic: 'W1 boom' },
+      W2: { delayMs: 10, output: 'W2-out' },
+      leadA: { delayMs: 20, output: 'LeadA recovered and reports' },
+      leadB: { delayMs: 20, output: 'LeadB-partial', stopReason: 'error', diagnostic: 'LeadB boom' },
     },
   })
   const agent = makeAgent(project)
@@ -276,26 +329,27 @@ test('a failed node blocks only its descendants while an independent branch comp
     async () => ({ kind: 'enter', messages: [original] }),
   )
 
-  const startedNames = runtime.started.map(item => item.nodeName)
-  assert.ok(startedNames.includes('C'))
-  assert.ok(!startedNames.includes('D'))
-  assert.equal(runtime.started.length, 3)
-  assert.equal(decision.kind, 'enter')
+  const byName = Object.fromEntries(runtime.started.flatMap(item => [[item.nodeName, item.spec], [item.nodeName.toLowerCase(), item.spec]]))
+  assert.ok(byName.leadA, 'leader still runs after a fixed worker fails')
+  assert.match(byName.leadA.prompt[0].text, /W1 boom/)
+  assert.match(byName.leadA.prompt[0].text, /W1-partial/)
+  assert.ok(byName.leadB)
+  assert.ok(byName.w2)
+
   const resultText = decision.messages.at(-1).content[0].text
   assert.match(resultText, /执行状态/)
-  assert.match(resultText, /失败节点/)
-  assert.match(resultText, /B boom/)
-  assert.match(resultText, /B-partial/)
-  assert.match(resultText, /未执行节点/)
-  assert.match(resultText, /前驱节点「B」失败/)
-  assert.match(resultText, /C-out/)
-  assert.match(resultText, /A-out/)
-  assert.doesNotMatch(resultText, /D-should-not-run/)
+  assert.match(resultText, /部分分支失败/)
+  assert.match(resultText, /LeadA recovered and reports/)
+  assert.match(resultText, /W1 boom/)
+  assert.match(resultText, /LeadB boom/)
+  assert.match(resultText, /LeadB-partial/)
+  assert.match(resultText, /W2-out/)
+  assert.match(resultText, /如实说明失败/)
 })
 
 test('choosing not to use a workflow leaves the normal turn untouched', async (t) => {
   const project = await makeProject(t)
-  const wf = makeWorkflow([makeNode('a', 'A')], [], { id: 'wf-single', name: '单节点' })
+  const wf = makeWorkflow([makeNode('cap', '队长', { role: 'captain' })], [], { id: 'wf-single', name: '单节点' })
   assert.equal((await saveWorkflow(project, wf)).ok, true)
   const runtime = makeFakeRuntime({ project, behaviors: {}, answer: NO_WORKFLOW_LABEL })
   const agent = makeAgent(project)
@@ -316,7 +370,7 @@ test('choosing not to use a workflow leaves the normal turn untouched', async (t
 
 test('subagent sessions and non-human messages never trigger a question', async (t) => {
   const project = await makeProject(t)
-  const wf = makeWorkflow([makeNode('a', 'A')], [], { id: 'wf-skip', name: '跳过测试' })
+  const wf = makeWorkflow([makeNode('cap', '队长', { role: 'captain' })], [], { id: 'wf-skip', name: '跳过测试' })
   assert.equal((await saveWorkflow(project, wf)).ok, true)
   const runtime = makeFakeRuntime({ project, behaviors: {} })
   const agent = makeAgent(project)
@@ -334,7 +388,7 @@ test('subagent sessions and non-human messages never trigger a question', async 
 
 test('a new human steering message on a later step triggers once and is not asked again', async (t) => {
   const project = await makeProject(t)
-  const wf = makeWorkflow([makeNode('a', 'A')], [], { id: 'wf-steer', name: '追加消息测试' })
+  const wf = makeWorkflow([makeNode('cap', '队长', { role: 'captain' })], [], { id: 'wf-steer', name: '追加消息测试' })
   assert.equal((await saveWorkflow(project, wf)).ok, true)
   const runtime = makeFakeRuntime({ project, behaviors: {}, answer: NO_WORKFLOW_LABEL })
   const agent = makeAgent(project)
@@ -351,11 +405,20 @@ test('a new human steering message on a later step triggers once and is not aske
   assert.equal(runtime.started.length, 0)
 })
 
-test('the DAG scheduler respects the shared subagent capacity limit', async (t) => {
+test('the hierarchical scheduler respects the shared subagent capacity limit', async (t) => {
   const project = await makeProject(t)
   const wf = makeWorkflow(
-    [makeNode('a', 'A'), makeNode('b', 'B'), makeNode('c', 'C')],
-    [],
+    [
+      makeNode('cap', '队长', { role: 'captain' }),
+      makeNode('a', 'A', { role: 'worker' }),
+      makeNode('b', 'B', { role: 'worker' }),
+      makeNode('c', 'C', { role: 'worker' }),
+    ],
+    [
+      { source: 'cap', target: 'a' },
+      { source: 'cap', target: 'b' },
+      { source: 'cap', target: 'c' },
+    ],
     { id: 'wf-capacity', name: '并发限制' },
   )
   const runtime = makeFakeRuntime({

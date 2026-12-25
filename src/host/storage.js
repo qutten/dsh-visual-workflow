@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto'
 export const WORKFLOW_VERSION = 1
 export const WORKFLOW_DIR_PARTS = ['.dsh', 'workflows']
 export const MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
+export const WORKFLOW_ROLES = ['captain', 'leader', 'worker']
+export const DEFAULT_ROLE = 'worker'
 
 const FILE_NAME_RE = /^[A-Za-z0-9._-]+\.json$/
 const SAFE_ID_RE = /[^A-Za-z0-9._-]+/g
@@ -32,6 +34,10 @@ export function workflowsDir(projectPath) {
   return path.join(path.resolve(projectPath), ...WORKFLOW_DIR_PARTS)
 }
 
+export function draftsDir(projectPath) {
+  return path.join(workflowsDir(projectPath), '.drafts')
+}
+
 export function safeFileBase(id) {
   const base = String(id ?? '').replace(SAFE_ID_RE, '_').replace(/^\.+/, '').slice(0, 80)
   return base || 'workflow'
@@ -43,6 +49,7 @@ function normalizeNode(raw, index, errors) {
     return {
       id: '',
       name: '',
+      role: '',
       instruction: '',
       provider: '',
       model: '',
@@ -54,9 +61,18 @@ function normalizeNode(raw, index, errors) {
   const x = isObject(rawPosition) ? finiteOrNull(rawPosition.x) : null
   const y = isObject(rawPosition) ? finiteOrNull(rawPosition.y) : null
   if (x === null || y === null) errors.push(`第 ${index + 1} 个节点缺少有效坐标`)
+  let role = ''
+  if (raw.role !== undefined && raw.role !== null && raw.role !== '') {
+    if (typeof raw.role !== 'string' || !WORKFLOW_ROLES.includes(raw.role)) {
+      errors.push(`第 ${index + 1} 个节点的角色无效：${String(raw.role)}`)
+    } else {
+      role = raw.role
+    }
+  }
   return {
     id: text(raw.id),
     name: text(raw.name),
+    role,
     instruction: typeof raw.instruction === 'string' ? raw.instruction : '',
     provider: text(raw.provider),
     model: text(raw.model),
@@ -76,6 +92,36 @@ function normalizeEdge(raw, index, errors) {
     id: text(raw.id) || `edge-${index}-${source}-${target}`,
     source,
     target,
+    sourcePort: raw.sourcePort === 'bottom' ? 'bottom' : 'right',
+  }
+}
+
+/**
+ * Version-1 workflows had no roles. Keep them usable by treating the first
+ * root as the captain, any other non-sink node as a leader, and the rest as
+ * workers. Workflows that already name any role default the remaining nodes
+ * to workers and are validated strictly.
+ */
+function applyRoles(nodes, edges) {
+  if (nodes.length === 0) return
+  const explicit = nodes.some(node => WORKFLOW_ROLES.includes(node.role))
+  if (explicit) {
+    for (const node of nodes) {
+      if (!WORKFLOW_ROLES.includes(node.role)) node.role = DEFAULT_ROLE
+    }
+    return
+  }
+  const outdegree = new Map(nodes.map(node => [node.id, 0]))
+  const indegree = new Map(nodes.map(node => [node.id, 0]))
+  for (const edge of edges) {
+    if (!outdegree.has(edge.source) || !indegree.has(edge.target) || edge.source === edge.target) continue
+    outdegree.set(edge.source, outdegree.get(edge.source) + 1)
+    indegree.set(edge.target, indegree.get(edge.target) + 1)
+  }
+  const captain = nodes.find(node => indegree.get(node.id) === 0) || nodes[0]
+  for (const node of nodes) {
+    if (node === captain) node.role = 'captain'
+    else node.role = outdegree.get(node.id) > 0 ? 'leader' : 'worker'
   }
 }
 
@@ -107,6 +153,7 @@ export function normalizeWorkflow(raw, options = {}) {
 
   const nodes = rawNodes.map((node, index) => normalizeNode(node, index, errors))
   const edges = rawEdges.map((edge, index) => normalizeEdge(edge, index, errors))
+  applyRoles(nodes, edges)
 
   let viewport = { x: 0, y: 0, zoom: 1 }
   if (source.viewport !== undefined) {
@@ -151,16 +198,25 @@ export function validateWorkflow(workflow, preErrors = [], options = {}) {
   }
 
   const nodeIds = new Set()
+  const nodeById = new Map()
+  let captainCount = 0
   for (let index = 0; index < workflow.nodes.length; index += 1) {
     const node = workflow.nodes[index]
     const label = node.name.trim() || node.id || `第 ${index + 1} 个节点`
     if (!node.id) errors.push(`节点「${label}」缺少 ID`)
     else if (nodeIds.has(node.id)) errors.push(`节点 ID 重复：${node.id}`)
     else nodeIds.add(node.id)
+    if (node.id && !nodeById.has(node.id)) nodeById.set(node.id, node)
     if (!node.name.trim()) errors.push(`节点「${label}」缺少名称`)
     if (!node.instruction.trim()) errors.push(`节点「${label}」缺少指令`)
     if (!node.provider) errors.push(`节点「${label}」缺少模型供应商`)
     if (!node.model) errors.push(`节点「${label}」缺少模型`)
+    if (!WORKFLOW_ROLES.includes(node.role)) errors.push(`节点「${label}」缺少有效角色`)
+    if (node.role === 'captain') captainCount += 1
+  }
+  if (workflow.nodes.length > 0) {
+    if (captainCount === 0) errors.push('工作流需要一个队长节点')
+    if (captainCount > 1) errors.push('一个工作流只能有一个队长节点')
   }
 
   const seenEdges = new Set()
@@ -179,9 +235,40 @@ export function validateWorkflow(workflow, preErrors = [], options = {}) {
     const key = `${edge.source}\u0000${edge.target}`
     if (seenEdges.has(key)) errors.push('同一对节点之间不能重复连线')
     seenEdges.add(key)
+    const sourceNode = nodeById.get(edge.source)
+    const targetNode = nodeById.get(edge.target)
+    if (sourceNode && targetNode) {
+      if (targetNode.role === 'captain') {
+        errors.push(`不能把「${sourceNode.name || sourceNode.id}」连到队长「${targetNode.name || targetNode.id}」：队长由当前主 Agent 承担，连线应从队长指向领队或普通 Agent`)
+      } else if (sourceNode.role === 'worker') {
+        errors.push(`普通 Agent「${sourceNode.name || sourceNode.id}」不能作为连线起点，只能向领队或队长负责`)
+      } else if (sourceNode.role === 'leader' && targetNode.role === 'leader') {
+        errors.push(`领队「${sourceNode.name || sourceNode.id}」不能直接连接另一个领队「${targetNode.name || targetNode.id}」，请连接到普通 Agent`)
+      }
+    }
     if (adjacency.has(edge.source) && adjacency.has(edge.target) && edge.source !== edge.target) {
       adjacency.get(edge.source).push(edge.target)
       indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1)
+    }
+  }
+
+  if (captainCount === 1) {
+    const captain = workflow.nodes.find(node => node.role === 'captain')
+    const reached = new Set([captain.id])
+    const reachQueue = [captain.id]
+    while (reachQueue.length > 0) {
+      const id = reachQueue.shift()
+      for (const target of adjacency.get(id) ?? []) {
+        if (!reached.has(target)) {
+          reached.add(target)
+          reachQueue.push(target)
+        }
+      }
+    }
+    for (const node of workflow.nodes) {
+      if (node.role !== 'captain' && node.id && !reached.has(node.id)) {
+        errors.push(`节点「${node.name || node.id}」未连接到队长，无法接受队长指令`)
+      }
     }
   }
 
@@ -211,6 +298,7 @@ export function serializeWorkflow(workflow) {
     nodes: workflow.nodes.map(node => ({
       id: node.id,
       name: node.name,
+      role: node.role,
       instruction: node.instruction,
       provider: node.provider,
       model: node.model,
@@ -221,6 +309,7 @@ export function serializeWorkflow(workflow) {
       id: edge.id,
       source: edge.source,
       target: edge.target,
+      sourcePort: edge.sourcePort === 'bottom' ? 'bottom' : 'right',
     })),
     viewport: {
       x: workflow.viewport?.x ?? 0,
@@ -396,6 +485,68 @@ export async function deleteWorkflow(projectPath, input) {
   try {
     await fs.unlink(target)
     return { ok: true, deleted: fileName }
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { ok: true, deleted: null }
+    throw error
+  }
+}
+
+async function saveDraftDocument(projectPath, input) {
+  const project = path.resolve(projectPath)
+  const normalized = normalizeWorkflow(input)
+  const workflow = normalized.workflow
+  const validation = validateWorkflow(workflow, normalized.errors)
+  if (!validation.ok) return { ok: false, errors: validation.errors }
+  const now = new Date().toISOString()
+  if (!workflow.createdAt) workflow.createdAt = now
+  workflow.updatedAt = now
+  const dir = draftsDir(project)
+  await fs.mkdir(dir, { recursive: true })
+  const target = path.resolve(dir, `${safeFileBase(workflow.id)}.json`)
+  if (!target.startsWith(`${path.resolve(dir)}${path.sep}`)) return { ok: false, errors: ['草稿路径越界'] }
+  await atomicWrite(target, serializeWorkflow(workflow))
+  return { ok: true, workflow, fileName: path.basename(target), draft: true }
+}
+
+/**
+ * Captain edits are stored outside the runnable workflow directory until the
+ * user explicitly approves using them.
+ */
+export async function saveDraft(projectPath, input) {
+  const project = path.resolve(projectPath)
+  try {
+    const stat = await fs.stat(project)
+    if (!stat.isDirectory()) return { ok: false, errors: ['项目路径不是目录'] }
+  } catch {
+    return { ok: false, errors: ['项目目录不存在'] }
+  }
+  return saveDraftDocument(project, input)
+}
+
+export async function loadDraft(projectPath, id) {
+  const project = path.resolve(projectPath)
+  const filePath = path.join(draftsDir(project), `${safeFileBase(id)}.json`)
+  try {
+    const raw = JSON.parse(await fs.readFile(filePath, 'utf8'))
+    const normalized = normalizeWorkflow(raw, { fileName: path.basename(filePath) })
+    const validation = validateWorkflow(normalized.workflow, normalized.errors)
+    return {
+      ok: validation.ok,
+      workflow: { ...normalized.workflow, valid: validation.ok, errors: validation.errors, draft: true },
+      errors: validation.errors,
+    }
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { ok: false, missing: true, errors: ['草稿不存在'] }
+    return { ok: false, errors: [error instanceof Error ? error.message : String(error)] }
+  }
+}
+
+export async function deleteDraft(projectPath, id) {
+  const project = path.resolve(projectPath)
+  const target = path.join(draftsDir(project), `${safeFileBase(id)}.json`)
+  try {
+    await fs.unlink(target)
+    return { ok: true, deleted: path.basename(target) }
   } catch (error) {
     if (error && error.code === 'ENOENT') return { ok: true, deleted: null }
     throw error

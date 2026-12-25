@@ -38,11 +38,12 @@ test('client module registers the sidebar entry and main canvas with complete lo
     if (name === 'react') return ReactMock
     throw new Error(`unexpected module: ${name}`)
   })
-  assert.deepEqual(plugin.inject, ['slots', 'locale'])
+  assert.deepEqual(plugin.inject, ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight'])
   assert.equal(typeof plugin.apply, 'function')
 
   const registrations = []
   const dictionaries = {}
+  const tabTypes = []
   const ctx = {
     locale: {
       bind(namespace) {
@@ -66,6 +67,15 @@ test('client module registers the sidebar entry and main canvas with complete lo
         return { options, component }
       },
     },
+    sidebarRightTabs: {
+      register(definition) {
+        tabTypes.push(definition)
+        return () => {}
+      },
+    },
+    sidebarRight: {
+      openTab() {},
+    },
   }
   plugin.apply(ctx)
 
@@ -78,6 +88,17 @@ test('client module registers the sidebar entry and main canvas with complete lo
   assert.equal(sidebar.registration.options.label(), 'workflow:title')
   assert.equal(main.registration.options.key, 'visual-workflow')
   assert.equal(main.registration.options.locale, 'workflow')
+
+  const previewBody = registrations.find(item => item.slot === 'sidebar.right.pane.tab')
+  assert.ok(previewBody)
+  assert.equal(previewBody.registration.options.key, '@local/dsh-visual-workflow/preview')
+  assert.equal(previewBody.registration.options.locale, 'workflow')
+  const bridge = registrations.find(item => item.slot === 'shell.overlay')
+  assert.ok(bridge)
+  assert.equal(bridge.registration.options.id, 'visual-workflow-ui-bridge')
+  assert.equal(tabTypes.length, 1)
+  assert.equal(tabTypes[0].kind, 'visual-workflow-preview')
+  assert.equal(tabTypes[0].title(), 'workflow:previewTitle')
 
   const icon = sidebar.registration.component({ size: 16 })
   assert.equal(typeof icon.type, 'function')

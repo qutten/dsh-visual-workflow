@@ -3,6 +3,9 @@ import path from 'node:path'
 import { deleteWorkflow, listWorkflows, saveWorkflow } from './storage.js'
 import { modelCatalogResponse } from './catalog.js'
 import { handlePreStep } from './orchestrator.js'
+import { registerWorkflowCommand } from './command.js'
+import { registerCaptainTool } from './captain-tool.js'
+import { ackUiEvents, listUiEvents } from './ui-events.js'
 
 export const name = 'visual-workflow'
 
@@ -122,6 +125,23 @@ async function handleDelete(request) {
   }
 }
 
+function handleUiEvents(request) {
+  const url = new URL(request.url)
+  const after = Number(url.searchParams.get('after') ?? 0)
+  const events = listUiEvents(Number.isFinite(after) ? after : 0)
+  return jsonResponse({ ok: true, events })
+}
+
+async function handleUiAck(request) {
+  try {
+    const body = await readJsonBody(request)
+    if (!body || typeof body !== 'object') throw Object.assign(new Error('请求体格式错误'), { status: 400 })
+    return jsonResponse(ackUiEvents(body.seq))
+  } catch (error) {
+    return routeError(error)
+  }
+}
+
 /**
  * Host half of the visual workflow bundle.
  *
@@ -163,9 +183,29 @@ export function apply(ctx) {
       requestBody: 'buffered',
       fetch: () => jsonResponse({ ok: true, name }),
     })
+    register({
+      path: '/api/workflow/ui/events',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: handleUiEvents,
+    })
+    register({
+      path: '/api/workflow/ui/ack',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: handleUiAck,
+    })
   })
 
   ctx.inject(['subagents', 'userQuestions'], (runtimeCtx) => {
     runtimeCtx.on('agent/pre-step', (payload, next) => handlePreStep(runtimeCtx, payload, next))
+  })
+
+  ctx.inject(['commands', 'userQuestions', 'subagents'], (commandCtx) => {
+    registerWorkflowCommand(commandCtx)
+  })
+
+  ctx.inject(['tools', 'userQuestions', 'subagents'], (toolCtx) => {
+    registerCaptainTool(toolCtx)
   })
 }

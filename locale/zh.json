@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "可视化 Workflow",
-    "description": "在画布上创建并连接 Agent，配置模型与思考等级；项目内自动保存 JSON，每次发送新消息时可选择运行 workflow，并按 DAG 并行执行真实 DSH 子 Agent。",
+    "description": "在 SVG 矢量画布上编排队长、领队与普通 Agent；队长由当前主 Agent 担任并直接汇报，领队可临时创建普通 Agent；支持 /workflow 自动建流、右侧栏预览、草稿审批与项目内 JSON 自动保存。",
     "detail": "docs/DETAIL.md"
   }
 }

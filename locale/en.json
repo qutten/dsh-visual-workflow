@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Visual Workflow",
-    "description": "Create and connect Agents on a canvas, configure each model and thinking level, auto-save workflows as project JSON, and choose a workflow before each new message runs real DSH subagents as a parallel DAG.",
+    "description": "Orchestrate Captain, Leader, and Worker Agents on an SVG vector canvas. The current main Agent acts as Captain and reports directly; Leaders may create temporary Workers. Includes /workflow generation, right-sidebar preview, draft approval, and project JSON auto-save.",
     "detail": "docs/DETAIL.md"
   }
 }

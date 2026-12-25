@@ -5,9 +5,12 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const NODE_W = 232
-    const NODE_H = 104
+    const NODE_W = 236
+    const NODE_H = 118
     const PROJECT_STORAGE_KEY = 'dsh.visual-workflow.project'
+    const ROLES = ['captain', 'leader', 'worker']
+    const WORKFLOW_PREVIEW_ID = '@local/dsh-visual-workflow/preview'
+    const WORKFLOW_PREVIEW_KIND = 'visual-workflow-preview'
 
     const ZH = {
       title: 'Workflow',
@@ -28,6 +31,30 @@ window.__ModuleLoader__.load({
       createAgent: '创建 Agent',
       addAgent: '添加 Agent',
       createAgentHint: '右键画布也可以创建',
+      role: '角色',
+      roleCaptain: '队长',
+      roleLeader: '领队',
+      roleWorker: '普通',
+      createCaptain: '创建队长',
+      createLeader: '创建领队',
+      createWorker: '创建普通 Agent',
+      roleCaptainHint: '队长就是当前对话的主 Agent，直接向用户汇报；每个 workflow 只允许一个队长，不会作为子 Agent 运行。',
+      roleLeaderHint: '领队接受队长指令，管理固定普通 Agent，也可在运行时临时创建普通 Agent。',
+      roleWorkerHint: '普通 Agent 向领队或队长负责，完成分配的任务并提交报告。',
+      captainExists: '这个 workflow 已经有一个队长，只允许创建一个',
+      captainRequired: '工作流需要一个队长节点',
+      captainOnlyOne: '一个工作流只能有一个队长节点',
+      roleInvalid: '节点「{name}」缺少有效角色',
+      edgeToCaptain: '不能连线到队长「{name}」：队长由当前主 Agent 担任',
+      workerNoOutgoing: '普通 Agent「{name}」不能作为连线起点，只能向领队或队长负责',
+      leaderToLeader: '领队「{name}」不能直接连接另一个领队，请连接到普通 Agent',
+      nodeUnreachable: '节点「{name}」未连接到队长，无法接受队长指令',
+      roleCounts: '队长 {captain} · 领队 {leader} · 普通 {worker}',
+      previewTitle: 'Workflow 预览',
+      previewLoading: '加载 workflow 预览中…',
+      previewLoadFailed: '预览加载失败：{message}',
+      previewHint: '这是刚生成的 workflow。请在对话中的确认卡片里选择是否执行。',
+      previewEmpty: '这个 workflow 还没有节点',
       agentConfig: 'Agent 配置',
       close: '关闭',
       name: '名称',
@@ -89,6 +116,30 @@ window.__ModuleLoader__.load({
       createAgent: 'Create Agent',
       addAgent: 'Add Agent',
       createAgentHint: 'Right-click the canvas to create one too',
+      role: 'Role',
+      roleCaptain: 'Captain',
+      roleLeader: 'Leader',
+      roleWorker: 'Worker',
+      createCaptain: 'Create Captain',
+      createLeader: 'Create Leader',
+      createWorker: 'Create Worker',
+      roleCaptainHint: 'The Captain is the current main Agent and reports directly to you. Each workflow allows one Captain and never spawns it as a subagent.',
+      roleLeaderHint: 'A Leader takes the Captain’s instruction, manages fixed Workers, and may create temporary Workers at runtime.',
+      roleWorkerHint: 'A Worker reports to a Leader or the Captain and completes the assigned task.',
+      captainExists: 'This workflow already has a Captain; only one is allowed',
+      captainRequired: 'The workflow needs a Captain node',
+      captainOnlyOne: 'A workflow can contain only one Captain node',
+      roleInvalid: 'Node “{name}” has no valid role',
+      edgeToCaptain: 'Cannot connect to Captain “{name}”: the main Agent is the Captain',
+      workerNoOutgoing: 'Worker “{name}” cannot be a connection source; it reports to a Leader or Captain',
+      leaderToLeader: 'Leader “{name}” cannot connect directly to another Leader; connect to a Worker',
+      nodeUnreachable: 'Node “{name}” is not connected from the Captain and cannot receive instructions',
+      roleCounts: 'Captain {captain} · Leader {leader} · Worker {worker}',
+      previewTitle: 'Workflow preview',
+      previewLoading: 'Loading workflow preview…',
+      previewLoadFailed: 'Preview failed to load: {message}',
+      previewHint: 'This is the newly generated workflow. Choose whether to run it in the confirmation card in the conversation.',
+      previewEmpty: 'This workflow has no nodes yet',
       agentConfig: 'Agent settings',
       close: 'Close',
       name: 'Name',
@@ -173,35 +224,39 @@ window.__ModuleLoader__.load({
 .wf-main{flex:1;min-width:0;min-height:0;display:flex}
 .wf-workspace{flex:1;min-width:0;min-height:0;display:flex}
 .wf-canvas-wrap{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base)}
-.wf-canvas{position:absolute;inset:0;overflow:hidden;cursor:grab;background-image:radial-gradient(circle,color-mix(in srgb,var(--dsw-alias-border-l2) 62%,transparent) 1px,transparent 1px);touch-action:none;user-select:none}
-.wf-canvas:active{cursor:grabbing}
-.wf-world{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;will-change:transform}
-.wf-node{position:absolute;width:232px;height:104px;padding:11px 14px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 6px 20px color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);pointer-events:auto;cursor:grab;user-select:none;touch-action:none;transition:border-color .15s,box-shadow .15s}
-.wf-node:hover{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l2))}
-.wf-node.is-selected{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-brand-primary) 25%,transparent),0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 12%,transparent)}
-.wf-node.is-incomplete{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 65%,var(--dsw-alias-border-l2))}
+.wf-canvas-svg{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:hidden;cursor:grab;background:var(--dsw-alias-bg-base);touch-action:none;user-select:none}
+.wf-canvas-svg:active{cursor:grabbing}
+.wf-grid-dot{fill:color-mix(in srgb,var(--dsw-alias-border-l2) 62%,transparent)}
+.wf-node{cursor:grab;pointer-events:auto;user-select:none;touch-action:none}
+.wf-node .wf-port{pointer-events:auto}
 .wf-node:active{cursor:grabbing}
-.wf-node-head{display:flex;align-items:flex-start;gap:7px;min-width:0}
-.wf-node-dot{width:8px;height:8px;flex:0 0 8px;margin-top:5px;border-radius:50%;background:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 15%,transparent)}
-.wf-node.is-incomplete .wf-node-dot{background:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 15%,transparent)}
-.wf-node-titles{min-width:0;flex:1}
-.wf-node-name{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wf-node-sub{font-size:10px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
-.wf-node-body{margin-top:8px;font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:31px}
-.wf-node-body.is-empty{color:var(--dsw-alias-state-warn-primary);font-style:italic}
-.wf-port{position:absolute;top:50%;width:14px;height:14px;margin-top:-7px;border:2px solid var(--dsw-alias-border-l2);border-radius:50%;background:var(--dsw-alias-bg-layer-1);z-index:3;transition:transform .12s,border-color .12s,background .12s}
-.wf-port-in{left:-8px}
-.wf-port-out{right:-8px;cursor:crosshair}
-.wf-port-out:hover,.wf-port-out.is-pending{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 22%,var(--dsw-alias-bg-layer-1));transform:scale(1.25)}
-.wf-port-out.is-pending{background:var(--dsw-alias-brand-primary)}
-.wf-edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.wf-node-box{fill:var(--dsw-alias-bg-layer-1);stroke:var(--dsw-alias-border-l2);stroke-width:1.2;transition:stroke .15s,stroke-width .15s}
+.wf-node:hover .wf-node-box{stroke:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l2))}
+.wf-node.is-selected .wf-node-box{stroke:var(--dsw-alias-brand-primary);stroke-width:2.2}
+.wf-node.is-incomplete .wf-node-box{stroke:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 65%,var(--dsw-alias-border-l2))}
+.wf-node-dot{fill:var(--dsw-alias-brand-primary)}
+.wf-node[data-role="captain"] .wf-node-dot{fill:#e6a23c}
+.wf-node[data-role="leader"] .wf-node-dot{fill:#4f9cf9}
+.wf-node[data-role="worker"] .wf-node-dot{fill:var(--dsw-alias-brand-primary)}
+.wf-node-role-bg{fill:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 86%,transparent);stroke:color-mix(in srgb,var(--dsw-alias-border-l2) 70%,transparent);stroke-width:.8}
+.wf-node[data-role="captain"] .wf-node-role-bg{fill:color-mix(in srgb,#e6a23c 18%,var(--dsw-alias-bg-layer-1));stroke:color-mix(in srgb,#e6a23c 45%,var(--dsw-alias-border-l1))}
+.wf-node[data-role="leader"] .wf-node-role-bg{fill:color-mix(in srgb,#4f9cf9 16%,var(--dsw-alias-bg-layer-1));stroke:color-mix(in srgb,#4f9cf9 42%,var(--dsw-alias-border-l1))}
+.wf-node-role{font-size:10px;font-weight:600;fill:var(--dsw-alias-label-primary);letter-spacing:.02em}
+.wf-node-name{font-size:13px;font-weight:600;fill:var(--dsw-alias-label-primary)}
+.wf-node-sub{font-size:10px;fill:var(--dsw-alias-label-secondary)}
+.wf-node-body{font-size:11px;fill:var(--dsw-alias-label-secondary)}
+.wf-node-body.is-empty{fill:var(--dsw-alias-state-warn-primary);font-style:italic}
+.wf-port{fill:var(--dsw-alias-bg-layer-1);stroke:var(--dsw-alias-border-l2);stroke-width:2;cursor:crosshair;transition:stroke .12s,fill .12s}
+.wf-port-in{pointer-events:none}
+.wf-port-out:hover,.wf-port-out.is-pending,.wf-port-bottom:hover,.wf-port-bottom.is-pending{stroke:var(--dsw-alias-brand-primary);fill:color-mix(in srgb,var(--dsw-alias-brand-primary) 24%,var(--dsw-alias-bg-layer-1))}
+.wf-port-out.is-pending,.wf-port-bottom.is-pending{fill:var(--dsw-alias-brand-primary)}
 .wf-edge{fill:none;stroke:var(--dsw-alias-border-l2);stroke-width:2;stroke-linecap:round}
 .wf-edge.is-selected{stroke:var(--dsw-alias-brand-primary);stroke-width:2.5}
 .wf-edge-pending{stroke:var(--dsw-alias-brand-primary);stroke-width:2;stroke-dasharray:6 5}
 .wf-edge-hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:pointer}
 .wf-edge-arrow{fill:var(--dsw-alias-border-l2)}
 .wf-edge-arrow.is-selected{fill:var(--dsw-alias-brand-primary)}
-.wf-toolbar{position:absolute;top:12px;left:12px;z-index:20;display:flex;align-items:center;gap:6px;max-width:calc(100% - 206px);padding:5px 7px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 93%,transparent);box-shadow:0 6px 18px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.wf-toolbar{position:absolute;top:12px;left:12px;z-index:20;display:flex;align-items:center;gap:6px;max-width:calc(100% - 222px);padding:5px 7px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 93%,transparent);box-shadow:0 6px 18px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .wf-workflow-name{min-width:110px;max-width:240px;flex:1;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-weight:600;padding:4px 6px;outline:none}
 .wf-workflow-name:hover{border-color:var(--dsw-alias-border-l1)}
 .wf-workflow-name:focus{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-base)}
@@ -212,9 +267,16 @@ window.__ModuleLoader__.load({
 .wf-save.is-dirty .wf-save-dot{background:var(--dsw-alias-state-warn-primary)}
 .wf-save.is-error{color:var(--dsw-alias-state-error-primary)}
 .wf-save.is-error .wf-save-dot{background:var(--dsw-alias-state-error-primary)}
-.wf-float{position:absolute;top:12px;right:12px;z-index:20;width:176px;padding:10px;display:flex;flex-direction:column;gap:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 93%,transparent);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.wf-float{position:absolute;top:12px;right:12px;z-index:20;width:188px;padding:10px;display:flex;flex-direction:column;gap:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 93%,transparent);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .wf-float-title{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);letter-spacing:.03em}
 .wf-float-hint{font-size:10px;color:var(--dsw-alias-label-secondary);text-align:center;line-height:1.4}
+.wf-role-buttons{display:flex;flex-direction:column;gap:6px}
+.wf-role-btn{justify-content:flex-start}
+.wf-role-btn:disabled{opacity:.42;cursor:not-allowed}
+.wf-role-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:var(--dsw-alias-brand-primary)}
+.wf-role-dot.is-captain{background:#e6a23c}
+.wf-role-dot.is-leader{background:#4f9cf9}
+.wf-role-dot.is-worker{background:var(--dsw-alias-brand-primary)}
 .wf-empty-canvas{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px;text-align:center;pointer-events:none;color:var(--dsw-alias-label-secondary)}
 .wf-empty-canvas h3{margin:0;font-size:16px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .wf-empty-canvas p{margin:0;max-width:360px;font-size:12px;line-height:1.6}
@@ -237,9 +299,20 @@ window.__ModuleLoader__.load({
 .wf-context-menu{position:fixed;z-index:1001;min-width:190px;padding:4px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-overlay);box-shadow:0 12px 32px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent)}
 .wf-context-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;font-size:12px}
 .wf-context-item:hover{background:var(--dsw-alias-bg-layer-2)}
+.wf-context-item:disabled{opacity:.45;cursor:not-allowed;background:transparent}
 .wf-context-item.is-danger{color:var(--dsw-alias-state-error-primary)}
 .wf-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:30;max-width:min(520px,calc(100% - 32px));padding:8px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.45;text-align:center;box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent);pointer-events:none}
 .wf-toast.is-error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,var(--dsw-alias-border-l1));color:var(--dsw-alias-state-error-primary)}
+.wf-preview{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:13px;line-height:1.45;overflow:hidden}
+.wf-preview *{box-sizing:border-box}
+.wf-preview-head{padding:14px 16px 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.wf-preview-name{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-preview-desc{font-size:11px;color:var(--dsw-alias-label-secondary);margin-top:4px;line-height:1.5}
+.wf-preview-meta{font-size:11px;color:var(--dsw-alias-label-secondary);margin-top:6px}
+.wf-preview-canvas{flex:1;min-height:0;padding:12px;display:flex;flex-direction:column;gap:8px;overflow:auto}
+.wf-preview-svg{width:100%;min-height:300px;flex:1;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}
+.wf-preview-hint{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.5}
+.wf-preview-empty{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;color:var(--dsw-alias-label-secondary);font-size:12px;text-align:center}
 .wf-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 `
 
@@ -272,6 +345,7 @@ window.__ModuleLoader__.load({
         nodes: (workflow.nodes || []).map(node => ({
           id: node.id,
           name: node.name,
+          role: node.role || 'worker',
           instruction: node.instruction,
           provider: node.provider,
           model: node.model,
@@ -282,6 +356,7 @@ window.__ModuleLoader__.load({
           id: edge.id,
           source: edge.source,
           target: edge.target,
+          sourcePort: edge.sourcePort === 'bottom' ? 'bottom' : 'right',
         })),
         viewport: {
           x: workflow.viewport?.x ?? 0,
@@ -294,26 +369,60 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function validateWorkflowClient(workflow) {
+    function translateFallback(key, vars) {
+      const template = ZH[key] ?? key
+      return String(template).replace(/\{(\w+)\}/g, (_, name) => String(vars?.[name] ?? ''))
+    }
+
+    function roleLabelFor(t, role) {
+      const tr = typeof t === 'function' ? t : translateFallback
+      if (role === 'captain') return tr('roleCaptain')
+      if (role === 'leader') return tr('roleLeader')
+      return tr('roleWorker')
+    }
+
+    function roleCounts(workflow) {
+      const counts = { captain: 0, leader: 0, worker: 0 }
+      for (const node of workflow?.nodes || []) {
+        if (Object.prototype.hasOwnProperty.call(counts, node.role)) counts[node.role] += 1
+      }
+      return counts
+    }
+
+    function workflowHasRole(workflow, role) {
+      return Boolean((workflow?.nodes || []).some(node => node.role === role))
+    }
+
+    function validateWorkflowClient(workflow, translate) {
+      const tr = typeof translate === 'function' ? translate : translateFallback
       const errors = []
       if (!workflow || typeof workflow !== 'object') return { ok: false, errors: ['workflow 数据无效'] }
       if (!String(workflow.name || '').trim()) errors.push('工作流名称不能为空')
       const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : []
       const edges = Array.isArray(workflow.edges) ? workflow.edges : []
       const ids = new Set()
+      const nodeById = new Map()
+      let captainCount = 0
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index]
         const label = String(node.name || node.id || `第 ${index + 1} 个节点`).trim()
         if (!node.id) errors.push(`节点「${label}」缺少 ID`)
         else if (ids.has(node.id)) errors.push(`节点 ID 重复：${node.id}`)
         else ids.add(node.id)
+        if (node.id && !nodeById.has(node.id)) nodeById.set(node.id, node)
         if (!String(node.name || '').trim()) errors.push(`节点「${label}」缺少名称`)
         if (!String(node.instruction || '').trim()) errors.push(`节点「${label}」缺少指令`)
         if (!node.provider) errors.push(`节点「${label}」缺少模型供应商`)
         if (!node.model) errors.push(`节点「${label}」缺少模型`)
+        if (!ROLES.includes(node.role)) errors.push(tr('roleInvalid', { name: label }))
+        if (node.role === 'captain') captainCount += 1
         if (!node.position || !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) {
           errors.push(`节点「${label}」缺少有效坐标`)
         }
+      }
+      if (nodes.length > 0) {
+        if (captainCount === 0) errors.push(tr('captainRequired'))
+        if (captainCount > 1) errors.push(tr('captainOnlyOne'))
       }
       const seenEdges = new Set()
       const adjacency = new Map([...ids].map(id => [id, []]))
@@ -331,9 +440,39 @@ window.__ModuleLoader__.load({
         const key = `${edge.source}\u0000${edge.target}`
         if (seenEdges.has(key)) errors.push('同一对节点之间不能重复连线')
         seenEdges.add(key)
+        const sourceNode = nodeById.get(edge.source)
+        const targetNode = nodeById.get(edge.target)
+        if (sourceNode && targetNode) {
+          if (targetNode.role === 'captain') {
+            errors.push(tr('edgeToCaptain', { name: targetNode.name || targetNode.id }))
+          } else if (sourceNode.role === 'worker') {
+            errors.push(tr('workerNoOutgoing', { name: sourceNode.name || sourceNode.id }))
+          } else if (sourceNode.role === 'leader' && targetNode.role === 'leader') {
+            errors.push(tr('leaderToLeader', { name: sourceNode.name || sourceNode.id }))
+          }
+        }
         if (adjacency.has(edge.source) && adjacency.has(edge.target) && edge.source !== edge.target) {
           adjacency.get(edge.source).push(edge.target)
           indegree.set(edge.target, (indegree.get(edge.target) || 0) + 1)
+        }
+      }
+      if (captainCount === 1) {
+        const captain = nodes.find(node => node.role === 'captain')
+        const reached = new Set([captain.id])
+        const reachQueue = [captain.id]
+        while (reachQueue.length > 0) {
+          const id = reachQueue.shift()
+          for (const target of adjacency.get(id) || []) {
+            if (!reached.has(target)) {
+              reached.add(target)
+              reachQueue.push(target)
+            }
+          }
+        }
+        for (const node of nodes) {
+          if (node.role !== 'captain' && node.id && !reached.has(node.id)) {
+            errors.push(tr('nodeUnreachable', { name: node.name || node.id }))
+          }
         }
       }
       const queue = []
@@ -373,7 +512,8 @@ window.__ModuleLoader__.load({
         && String(node.name || '').trim()
         && String(node.instruction || '').trim()
         && node.provider
-        && node.model,
+        && node.model
+        && ROLES.includes(node.role),
       )
     }
 
@@ -463,7 +603,22 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    function edgeGeometry(source, target) {
+    function edgeGeometry(source, target, sourcePort = 'right') {
+      if (sourcePort === 'bottom') {
+        const sx = source.position.x + NODE_W / 2
+        const sy = source.position.y + NODE_H
+        const tx = target.position.x + NODE_W / 2
+        const ty = target.position.y
+        const bend = Math.max(38, Math.abs(ty - sy) * 0.5)
+        return {
+          sx,
+          sy,
+          tx,
+          ty,
+          direction: 'down',
+          d: `M ${sx} ${sy} C ${sx} ${sy + bend}, ${tx} ${ty - bend}, ${tx} ${ty}`,
+        }
+      }
       const sx = source.position.x + NODE_W
       const sy = source.position.y + NODE_H / 2
       const tx = target.position.x
@@ -474,8 +629,248 @@ window.__ModuleLoader__.load({
         sy,
         tx,
         ty,
+        direction: 'right',
         d: `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`,
       }
+    }
+
+    function pendingEdgeGeometry(source, sourcePort, cursor) {
+      if (sourcePort === 'bottom') {
+        const sx = source.position.x + NODE_W / 2
+        const sy = source.position.y + NODE_H
+        const tx = cursor.x
+        const ty = cursor.y
+        const bend = Math.max(38, Math.abs(ty - sy) * 0.5)
+        return `M ${sx} ${sy} C ${sx} ${sy + bend}, ${tx} ${ty - bend}, ${tx} ${ty}`
+      }
+      const sx = source.position.x + NODE_W
+      const sy = source.position.y + NODE_H / 2
+      const tx = cursor.x
+      const ty = cursor.y
+      const bend = Math.max(40, Math.abs(tx - sx) * 0.5)
+      return `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`
+    }
+
+    function arrowPoints(geometry) {
+      const { tx, ty } = geometry
+      if (geometry.direction === 'down') return `${tx},${ty} ${tx - 5},${ty - 9} ${tx + 5},${ty - 9}`
+      return `${tx},${ty} ${tx - 9},${ty - 5} ${tx - 9},${ty + 5}`
+    }
+
+    function charUnits(character) {
+      return /[\u2e80-\u9fff\uff00-\uffef]/.test(character) ? 1 : 0.56
+    }
+
+    function fitText(text, maxUnits) {
+      const source = String(text ?? '').replace(/\s+/g, ' ').trim()
+      let units = 0
+      let output = ''
+      for (const character of source) {
+        const width = charUnits(character)
+        if (units + width > maxUnits) return `${output.trimEnd()}…`
+        units += width
+        output += character
+      }
+      return output
+    }
+
+    function wrapTextLines(text, maxUnits = 31, maxLines = 2) {
+      const source = String(text ?? '').replace(/\s+/g, ' ').trim()
+      if (!source) return []
+      const lines = []
+      let current = ''
+      let units = 0
+      let consumed = 0
+      for (const character of source) {
+        const width = charUnits(character)
+        if (units + width > maxUnits) {
+          lines.push(current.trimEnd())
+          current = ''
+          units = 0
+          if (lines.length >= maxLines) break
+        }
+        current += character
+        units += width
+        consumed += 1
+      }
+      if (lines.length < maxLines && current.trim()) lines.push(current.trimEnd())
+      if (consumed < source.length && lines.length > 0) {
+        const lastIndex = lines.length - 1
+        const last = lines[lastIndex]
+        lines[lastIndex] = `${last.slice(0, Math.max(1, last.length - 1))}…`
+      }
+      return lines.slice(0, maxLines)
+    }
+
+    function WorkflowGraph({
+      workflow,
+      viewport,
+      viewBox,
+      idPrefix,
+      selectedNodeId,
+      selectedEdgeId,
+      pendingLink,
+      interactive,
+      t,
+      modelLabelFor,
+      effortLabelFor,
+      canvasRef,
+      handlers = {},
+      className,
+      ariaLabel,
+    }) {
+      const nodes = workflow?.nodes || []
+      const edges = workflow?.edges || []
+      const nodeMap = new Map(nodes.map(node => [node.id, node]))
+      const patternId = `${idPrefix}-grid`
+      const edgeElements = []
+      for (const edge of edges) {
+        const source = nodeMap.get(edge.source)
+        const target = nodeMap.get(edge.target)
+        if (!source || !target) continue
+        const geometry = edgeGeometry(source, target, edge.sourcePort === 'bottom' ? 'bottom' : 'right')
+        const selected = selectedEdgeId === edge.id
+        const children = [
+          h('path', { key: 'line', className: `wf-edge${selected ? ' is-selected' : ''}`, d: geometry.d }),
+          h('polygon', {
+            key: 'arrow',
+            className: `wf-edge-arrow${selected ? ' is-selected' : ''}`,
+            points: arrowPoints(geometry),
+          }),
+        ]
+        if (interactive) {
+          children.push(h('path', {
+            key: 'hit',
+            className: 'wf-edge-hit',
+            d: geometry.d,
+            onPointerDown: event => event.stopPropagation(),
+            onClick: event => {
+              event.stopPropagation()
+              handlers.onEdgeSelect?.(edge)
+            },
+            onContextMenu: event => handlers.onEdgeContextMenu?.(event, edge),
+          }))
+        }
+        edgeElements.push(h('g', { key: edge.id }, children))
+      }
+      if (interactive && pendingLink) {
+        const source = nodeMap.get(pendingLink.sourceId)
+        if (source) {
+          edgeElements.push(h('path', {
+            key: 'pending-edge',
+            className: 'wf-edge wf-edge-pending',
+            d: pendingEdgeGeometry(source, pendingLink.sourcePort, pendingLink.cursor),
+          }))
+        }
+      }
+
+      const nodeElements = nodes.map(node => {
+        const complete = isNodeComplete(node)
+        const selected = selectedNodeId === node.id
+        const linkingSource = pendingLink?.sourceId === node.id
+        const pendingRight = linkingSource && pendingLink?.sourcePort === 'right'
+        const pendingBottom = linkingSource && pendingLink?.sourcePort === 'bottom'
+        const roleText = roleLabelFor(t, node.role)
+        const badgeWidth = Math.max(42, roleText.length * 8 + 16)
+        const instructionLines = wrapTextLines(node.instruction)
+        const nodeChildren = [
+          h('rect', { key: 'box', className: 'wf-node-box', x: 0, y: 0, width: NODE_W, height: NODE_H, rx: 14 }),
+          h('rect', { key: 'role-bg', className: 'wf-node-role-bg', x: 14, y: 11, width: badgeWidth, height: 20, rx: 10 }),
+          h('text', { key: 'role', className: 'wf-node-role', x: 14 + badgeWidth / 2, y: 25, textAnchor: 'middle' }, roleText),
+          h('circle', { key: 'dot', className: 'wf-node-dot', cx: NODE_W - 20, cy: 21, r: 4 }),
+          h('text', { key: 'name', className: 'wf-node-name', x: 14, y: 51 }, fitText(node.name || translateFallback('agentDefaultName', { n: '?' }), 30)),
+          h('text', { key: 'sub', className: 'wf-node-sub', x: 14, y: 68 }, fitText(`${modelLabelFor(node)} · ${effortLabelFor(node)}`, 37)),
+          h('text', {
+            key: 'body',
+            className: `wf-node-body${instructionLines.length === 0 ? ' is-empty' : ''}`,
+            x: 14,
+            y: 88,
+          }, instructionLines.length === 0
+            ? t('instructionEmpty')
+            : instructionLines.map((line, index) => h('tspan', {
+              key: index,
+              x: 14,
+              dy: index === 0 ? 0 : 15,
+            }, line))),
+          h('circle', { key: 'port-in', className: 'wf-port wf-port-in', cx: 0, cy: NODE_H / 2, r: 6 }),
+          h('circle', {
+            key: 'port-out',
+            className: `wf-port wf-port-out${pendingRight ? ' is-pending' : ''}`,
+            cx: NODE_W,
+            cy: NODE_H / 2,
+            r: 7,
+            role: interactive ? 'button' : undefined,
+            'aria-label': interactive ? t('connectHint') : undefined,
+            onPointerDown: interactive ? event => handlers.onPortPointerDown?.(event, node, 'right') : undefined,
+          }),
+          h('circle', {
+            key: 'port-bottom',
+            className: `wf-port wf-port-bottom${pendingBottom ? ' is-pending' : ''}`,
+            cx: NODE_W / 2,
+            cy: NODE_H,
+            r: 7,
+            role: interactive ? 'button' : undefined,
+            'aria-label': interactive ? t('connectHint') : undefined,
+            onPointerDown: interactive ? event => handlers.onPortPointerDown?.(event, node, 'bottom') : undefined,
+          }),
+          h('title', { key: 'title' }, `${node.name || ''}\n${node.instruction || ''}`),
+        ]
+        const props = {
+          key: node.id,
+          className: `wf-node${selected ? ' is-selected' : ''}${complete ? '' : ' is-incomplete'}`,
+          'data-role': node.role || 'worker',
+          transform: `translate(${node.position.x}, ${node.position.y})`,
+        }
+        if (interactive) {
+          props['data-wf-node-id'] = node.id
+          props.onPointerDown = event => handlers.onNodePointerDown?.(event, node)
+          props.onPointerMove = event => handlers.onNodePointerMove?.(event, node)
+          props.onPointerUp = event => handlers.onNodePointerUp?.(event, node)
+          props.onPointerCancel = event => handlers.onNodePointerUp?.(event, node)
+          props.onContextMenu = event => handlers.onNodeContextMenu?.(event, node)
+        }
+        return h('g', props, nodeChildren)
+      })
+
+      const svgProps = {
+        className,
+        role: 'img',
+        'aria-label': ariaLabel || workflow?.name || 'Workflow',
+      }
+      if (viewBox) {
+        svgProps.viewBox = `${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`
+        svgProps.preserveAspectRatio = 'xMidYMid meet'
+      } else {
+        svgProps.ref = canvasRef
+      }
+      if (interactive) {
+        svgProps.onPointerDown = handlers.onCanvasPointerDown
+        svgProps.onPointerMove = handlers.onCanvasPointerMove
+        svgProps.onPointerUp = handlers.onCanvasPointerUp
+        svgProps.onPointerCancel = handlers.onCanvasPointerUp
+        svgProps.onContextMenu = handlers.onCanvasContextMenu
+      }
+      const worldProps = { key: 'world' }
+      if (!viewBox) worldProps.transform = `translate(${viewport?.x ?? 0}, ${viewport?.y ?? 0}) scale(${viewport?.zoom ?? 1})`
+      return h('svg', svgProps, [
+        h('defs', { key: 'defs' }, [
+          h('pattern', { key: 'grid', id: patternId, width: 24, height: 24, patternUnits: 'userSpaceOnUse' }, [
+            h('circle', { key: 'dot', className: 'wf-grid-dot', cx: 1, cy: 1, r: 1 }),
+          ]),
+        ]),
+        h('rect', {
+          key: 'background',
+          x: viewBox ? viewBox.x : 0,
+          y: viewBox ? viewBox.y : 0,
+          width: viewBox ? viewBox.width : '100%',
+          height: viewBox ? viewBox.height : '100%',
+          fill: `url(#${patternId})`,
+        }),
+        h('g', worldProps, [
+          h('g', { key: 'edges', className: 'wf-edges' }, edgeElements),
+          h('g', { key: 'nodes' }, nodeElements),
+        ]),
+      ])
     }
 
     function WorkflowPage(props) {
@@ -609,7 +1004,7 @@ window.__ModuleLoader__.load({
         dirtyIdsRef.current.add(workflowId)
         const workflow = state.workflows.find(item => item.id === workflowId)
         if (workflow && state.selectedId === workflowId) {
-          const validation = validateWorkflowClient(workflow)
+          const validation = validateWorkflowClient(workflow, tRef.current)
           state.saveStatus = validation.ok
             ? { status: 'dirty', message: '' }
             : { status: 'error', message: validation.errors[0] || tRef.current('unsaved') }
@@ -633,7 +1028,7 @@ window.__ModuleLoader__.load({
         const project = state.projectPath
         if (!project) return
         const snapshot = cloneWorkflowForSave(workflow)
-        const validation = validateWorkflowClient(snapshot)
+        const validation = validateWorkflowClient(snapshot, tRef.current)
         if (!validation.ok) {
           if (state.selectedId === workflowId) {
             state.saveStatus = { status: 'error', message: validation.errors[0] || tRef.current('unsaved') }
@@ -693,7 +1088,7 @@ window.__ModuleLoader__.load({
         const index = state.workflows.findIndex(item => item.id === workflowId)
         if (index < 0) return null
         const next = updater(state.workflows[index])
-        const validation = validateWorkflowClient(next)
+        const validation = validateWorkflowClient(next, tRef.current)
         next.valid = validation.ok
         next.errors = validation.errors
         const list = state.workflows.slice()
@@ -778,21 +1173,29 @@ window.__ModuleLoader__.load({
         return addEmptyWorkflow()
       }
 
-      function createNodeAt(worldX, worldY) {
+      function createNodeAt(worldX, worldY, role = 'worker') {
         const state = storeRef.current
         const workflow = ensureWorkflow()
         if (!workflow) return
+        if (role === 'captain' && workflowHasRole(workflow, 'captain')) {
+          showToast(tRef.current('captainExists'), 'error')
+          return
+        }
         const names = new Set(workflow.nodes.map(node => node.name))
-        let index = 1
-        let name = tRef.current('agentDefaultName', { n: index })
+        const baseName = role === 'captain'
+          ? tRef.current('roleCaptain')
+          : role === 'leader' ? tRef.current('roleLeader') : tRef.current('roleWorker')
+        let name = baseName
+        let index = 2
         while (names.has(name)) {
+          name = `${baseName} ${index}`
           index += 1
-          name = tRef.current('agentDefaultName', { n: index })
         }
         const selection = defaultNodeSelection()
         const node = {
           id: `node-${shortId()}`,
           name,
+          role: ROLES.includes(role) ? role : 'worker',
           instruction: '',
           provider: selection.provider,
           model: selection.model,
@@ -814,7 +1217,7 @@ window.__ModuleLoader__.load({
         }, 0)
       }
 
-      function createNodeAtCenter() {
+      function createNodeAtCenter(role = 'worker') {
         const state = storeRef.current
         const workflow = ensureWorkflow()
         if (!workflow) return
@@ -828,7 +1231,7 @@ window.__ModuleLoader__.load({
           worldY = (rect.height / 2 - viewport.y) / viewport.zoom - NODE_H / 2
         }
         const offset = (workflow.nodes.length % 5) * 22
-        createNodeAt(worldX + offset, worldY + offset)
+        createNodeAt(worldX + offset, worldY + offset, role)
       }
 
       function setWorkflowName(name) {
@@ -871,10 +1274,25 @@ window.__ModuleLoader__.load({
         setNodeField(nodeId, 'reasoningEffort', effort || null)
       }
 
+      function setNodeRole(nodeId, role) {
+        const workflow = currentWorkflow()
+        if (!workflow || !ROLES.includes(role)) return
+        if (role === 'captain' && workflow.nodes.some(node => node.id !== nodeId && node.role === 'captain')) {
+          showToast(tRef.current('captainExists'), 'error')
+          return
+        }
+        updateWorkflow(workflow.id, current => ({
+          ...current,
+          nodes: current.nodes.map(node => (node.id === nodeId ? { ...node, role } : node)),
+        }))
+        bump()
+      }
+
       function deleteNode(nodeId) {
         const workflow = currentWorkflow()
         if (!workflow) return
         const state = storeRef.current
+        const wasCaptain = workflow.nodes.find(node => node.id === nodeId)?.role === 'captain'
         updateWorkflow(workflow.id, current => ({
           ...current,
           nodes: current.nodes.filter(node => node.id !== nodeId),
@@ -887,6 +1305,7 @@ window.__ModuleLoader__.load({
         state.contextMenu = null
         state.pendingLink = null
         bump()
+        if (wasCaptain && workflow.nodes.length > 1) showToast(tRef.current('captainRequired'), 'error')
       }
 
       function deleteEdge(edgeId) {
@@ -902,12 +1321,32 @@ window.__ModuleLoader__.load({
         bump()
       }
 
-      function addEdge(sourceId, targetId) {
+      function addEdge(sourceId, targetId, sourcePort = 'right') {
         const workflow = currentWorkflow()
         if (!workflow) return false
         const state = storeRef.current
         if (sourceId === targetId) {
           showToast(tRef.current('linkSelf'), 'error')
+          state.pendingLink = null
+          bump()
+          return false
+        }
+        const sourceNode = workflow.nodes.find(node => node.id === sourceId)
+        const targetNode = workflow.nodes.find(node => node.id === targetId)
+        if (targetNode?.role === 'captain') {
+          showToast(tRef.current('edgeToCaptain', { name: targetNode.name || targetNode.id }), 'error')
+          state.pendingLink = null
+          bump()
+          return false
+        }
+        if (sourceNode?.role === 'worker') {
+          showToast(tRef.current('workerNoOutgoing', { name: sourceNode.name || sourceNode.id }), 'error')
+          state.pendingLink = null
+          bump()
+          return false
+        }
+        if (sourceNode?.role === 'leader' && targetNode?.role === 'leader') {
+          showToast(tRef.current('leaderToLeader', { name: sourceNode.name || sourceNode.id }), 'error')
           state.pendingLink = null
           bump()
           return false
@@ -924,7 +1363,12 @@ window.__ModuleLoader__.load({
           bump()
           return false
         }
-        const edge = { id: `edge-${shortId()}`, source: sourceId, target: targetId }
+        const edge = {
+          id: `edge-${shortId()}`,
+          source: sourceId,
+          target: targetId,
+          sourcePort: sourcePort === 'bottom' ? 'bottom' : 'right',
+        }
         updateWorkflow(workflow.id, current => ({ ...current, edges: [...current.edges, edge] }))
         state.pendingLink = null
         state.selectedNodeId = targetId
@@ -1239,7 +1683,7 @@ window.__ModuleLoader__.load({
         const state = storeRef.current
         if (state.pendingLink && state.pendingLink.sourceId !== node.id) {
           event.preventDefault()
-          addEdge(state.pendingLink.sourceId, node.id)
+          addEdge(state.pendingLink.sourceId, node.id, state.pendingLink.sourcePort || 'right')
           return
         }
         if (state.pendingLink && state.pendingLink.sourceId === node.id) {
@@ -1295,7 +1739,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function handlePortPointerDown(event, node) {
+      function handlePortPointerDown(event, node, sourcePort = 'right') {
         if (event.button !== 0) return
         event.stopPropagation()
         event.preventDefault()
@@ -1304,6 +1748,7 @@ window.__ModuleLoader__.load({
         const world = clientToWorld(event.clientX, event.clientY)
         state.pendingLink = {
           sourceId: node.id,
+          sourcePort: sourcePort === 'bottom' ? 'bottom' : 'right',
           cursor: world,
           dragging: true,
           startClientX: event.clientX,
@@ -1378,7 +1823,7 @@ window.__ModuleLoader__.load({
               ? element.closest('[data-wf-node-id]')
               : null
             const targetId = targetElement?.getAttribute('data-wf-node-id') || null
-            if (targetId && targetId !== link.sourceId) addEdge(link.sourceId, targetId)
+            if (targetId && targetId !== link.sourceId) addEdge(link.sourceId, targetId, link.sourcePort || 'right')
             else {
               state.pendingLink = null
               bump()
@@ -1507,7 +1952,7 @@ window.__ModuleLoader__.load({
         return ''
       }
 
-      const rootChildren = [h('style', { key: 'style' }, CSS)]
+      const rootChildren = []
 
       if (projectOptions.length === 0 && !s.projectPath) {
         rootChildren.push(h('div', { key: 'empty', className: 'wf-empty-page' },
@@ -1570,7 +2015,9 @@ window.__ModuleLoader__.load({
                     h('div', { key: 'main', className: 'wf-list-main' },
                       h('span', { className: 'wf-list-name' }, workflow.name || t('workflowDefaultName')),
                       h('span', { className: `wf-list-meta${invalid ? ' is-invalid' : ''}` },
-                        invalid ? t('invalidWorkflow') : t('nodeCount', { count: workflow.nodes.length })),
+                        invalid
+                          ? t('invalidWorkflow')
+                          : `${t('nodeCount', { count: workflow.nodes.length })} · ${t('roleCounts', roleCounts(workflow))}`),
                     ),
                     s.confirmDeleteId === workflow.id
                       ? h('div', { key: 'confirm', className: 'wf-list-confirm' },
@@ -1658,123 +2105,66 @@ window.__ModuleLoader__.load({
           }, h(FitIcon, { size: 15 })),
         ])
 
+        const captainExists = workflowHasRole(selectedWorkflow, 'captain')
+        const roleButtons = [
+          { role: 'captain', label: t('createCaptain'), hint: t('roleCaptainHint'), primary: true },
+          { role: 'leader', label: t('createLeader'), hint: t('roleLeaderHint') },
+          { role: 'worker', label: t('createWorker'), hint: t('roleWorkerHint') },
+        ]
         const floating = h('div', { className: 'wf-float', key: 'float' }, [
           h('div', { key: 'title', className: 'wf-float-title' }, t('addAgent')),
-          h('button', {
-            key: 'button',
+          h('div', { key: 'roles', className: 'wf-role-buttons' }, roleButtons.map(item => h('button', {
+            key: item.role,
             type: 'button',
-            className: 'wf-btn wf-btn-primary wf-btn-block',
-            onClick: () => createNodeAtCenter(),
-          }, [h(PlusIcon, { key: 'icon', size: 15 }), t('createAgent')]),
+            className: `wf-btn wf-role-btn wf-btn-block${item.primary ? ' wf-btn-primary' : ''}`,
+            disabled: item.role === 'captain' && captainExists,
+            title: item.role === 'captain' && captainExists ? t('captainExists') : item.hint,
+            onClick: () => createNodeAtCenter(item.role),
+          }, [
+            h('span', { key: 'dot', className: `wf-role-dot is-${item.role}` }),
+            h('span', { key: 'label' }, item.label),
+          ]))),
           h('div', { key: 'hint', className: 'wf-float-hint' }, t('createAgentHint')),
         ])
 
-        const edgeElements = []
-        for (const edge of selectedWorkflow.edges) {
-          const source = nodeMap.get(edge.source)
-          const target = nodeMap.get(edge.target)
-          if (!source || !target) continue
-          const geometry = edgeGeometry(source, target)
-          const selected = s.selectedEdgeId === edge.id
-          edgeElements.push(h('g', { key: edge.id }, [
-            h('path', { key: 'line', className: `wf-edge${selected ? ' is-selected' : ''}`, d: geometry.d }),
-            h('polygon', {
-              key: 'arrow',
-              className: `wf-edge-arrow${selected ? ' is-selected' : ''}`,
-              points: `${geometry.tx},${geometry.ty} ${geometry.tx - 9},${geometry.ty - 5} ${geometry.tx - 9},${geometry.ty + 5}`,
-            }),
-            h('path', {
-              key: 'hit',
-              className: 'wf-edge-hit',
-              d: geometry.d,
-              onPointerDown: event => event.stopPropagation(),
-              onClick: event => {
-                event.stopPropagation()
-                const state = storeRef.current
-                state.selectedEdgeId = edge.id
-                state.selectedNodeId = null
-                state.pendingLink = null
-                state.contextMenu = null
-                bump()
-              },
-              onContextMenu: event => handleEdgeContextMenu(event, edge),
-            }),
-          ]))
-        }
-        if (s.pendingLink) {
-          const source = nodeMap.get(s.pendingLink.sourceId)
-          if (source) {
-            const sx = source.position.x + NODE_W
-            const sy = source.position.y + NODE_H / 2
-            const tx = s.pendingLink.cursor.x
-            const ty = s.pendingLink.cursor.y
-            const bend = Math.max(40, Math.abs(tx - sx) * 0.5)
-            edgeElements.push(h('path', {
-              key: 'pending-edge',
-              className: 'wf-edge wf-edge-pending',
-              d: `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`,
-            }))
-          }
-        }
-
-        const nodeElements = selectedWorkflow.nodes.map(node => {
-          const complete = isNodeComplete(node)
-          const selected = s.selectedNodeId === node.id
-          const linkingSource = s.pendingLink?.sourceId === node.id
-          return h('div', {
-            key: node.id,
-            className: `wf-node${selected ? ' is-selected' : ''}${complete ? '' : ' is-incomplete'}`,
-            style: { left: node.position.x, top: node.position.y },
-            'data-wf-node-id': node.id,
-            onPointerDown: event => handleNodePointerDown(event, node),
-            onPointerMove: event => handleNodePointerMove(event, node),
-            onPointerUp: event => handleNodePointerUp(event, node),
-            onPointerCancel: event => handleNodePointerUp(event, node),
-            onContextMenu: event => handleNodeContextMenu(event, node),
-          }, [
-            h('div', { key: 'port-in', className: 'wf-port wf-port-in', 'aria-hidden': 'true' }),
-            h('div', { key: 'head', className: 'wf-node-head' }, [
-              h('span', { key: 'dot', className: 'wf-node-dot' }),
-              h('div', { key: 'titles', className: 'wf-node-titles' }, [
-                h('div', { key: 'name', className: 'wf-node-name' }, node.name || t('agentDefaultName', { n: '?' })),
-                h('div', { key: 'sub', className: 'wf-node-sub' }, `${nodeModelLabel(node)} · ${nodeEffortLabel(node)}`),
-              ]),
-            ]),
-            h('div', { key: 'body', className: `wf-node-body${String(node.instruction || '').trim() ? '' : ' is-empty'}` },
-              String(node.instruction || '').trim() || t('instructionEmpty')),
-            h('div', {
-              key: 'port-out',
-              className: `wf-port wf-port-out${linkingSource ? ' is-pending' : ''}`,
-              title: t('connectHint'),
-              role: 'button',
-              'aria-label': t('connectHint'),
-              onPointerDown: event => handlePortPointerDown(event, node),
-            }),
-          ])
-        })
-
-        const canvas = h('div', {
-          key: 'canvas',
-          ref: canvasCallbackRef,
-          className: 'wf-canvas',
-          style: {
-            backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px`,
-            backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+        const graphHandlers = {
+          onCanvasPointerDown: handleCanvasPointerDown,
+          onCanvasPointerMove: handleCanvasPointerMove,
+          onCanvasPointerUp: handleCanvasPointerUp,
+          onCanvasContextMenu: handleCanvasContextMenu,
+          onNodePointerDown: handleNodePointerDown,
+          onNodePointerMove: handleNodePointerMove,
+          onNodePointerUp: handleNodePointerUp,
+          onNodeContextMenu: handleNodeContextMenu,
+          onPortPointerDown: handlePortPointerDown,
+          onEdgeSelect: edge => {
+            const state = storeRef.current
+            state.selectedEdgeId = edge.id
+            state.selectedNodeId = null
+            state.pendingLink = null
+            state.contextMenu = null
+            bump()
           },
-          onPointerDown: handleCanvasPointerDown,
-          onPointerMove: handleCanvasPointerMove,
-          onPointerUp: handleCanvasPointerUp,
-          onPointerCancel: handleCanvasPointerUp,
-          onContextMenu: handleCanvasContextMenu,
-        }, [
-          h('div', {
-            key: 'world',
-            className: 'wf-world',
-            style: { transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})` },
-          }, [
-            h('svg', { key: 'edges', className: 'wf-edges', width: 1, height: 1, 'aria-hidden': 'true' }, edgeElements),
-            ...nodeElements,
-          ]),
+          onEdgeContextMenu: handleEdgeContextMenu,
+        }
+        const canvasChildren = [
+          h(WorkflowGraph, {
+            key: 'graph',
+            workflow: selectedWorkflow,
+            viewport,
+            idPrefix: `wf-main-${selectedWorkflow.id}`,
+            selectedNodeId: s.selectedNodeId,
+            selectedEdgeId: s.selectedEdgeId,
+            pendingLink: s.pendingLink,
+            interactive: true,
+            t,
+            modelLabelFor: nodeModelLabel,
+            effortLabelFor: nodeEffortLabel,
+            canvasRef: canvasCallbackRef,
+            handlers: graphHandlers,
+            className: 'wf-canvas-svg',
+            ariaLabel: selectedWorkflow.name,
+          }),
           selectedWorkflow.nodes.length === 0
             ? h('div', { key: 'empty', className: 'wf-empty-canvas' }, [
               h('h3', { key: 'title' }, t('canvasEmptyTitle')),
@@ -1782,9 +2172,9 @@ window.__ModuleLoader__.load({
             ])
             : null,
           s.pendingLink ? h('div', { key: 'link-hint', className: 'wf-link-hint' }, t('linkHint')) : null,
-        ])
+        ].filter(Boolean)
 
-        const canvasWrap = h('div', { className: 'wf-canvas-wrap', key: 'canvas-wrap' }, [toolbar, floating, canvas])
+        const canvasWrap = h('div', { className: 'wf-canvas-wrap', key: 'canvas-wrap' }, [toolbar, floating, ...canvasChildren])
 
         let inspector = null
         if (selectedNode) {
@@ -1829,6 +2219,10 @@ window.__ModuleLoader__.load({
               title: effort.description || '',
             }, effort.name || effort.id))
           }
+          const otherCaptainExists = selectedWorkflow.nodes.some(node => node.id !== selectedNode.id && node.role === 'captain')
+          const roleHint = selectedNode.role === 'captain'
+            ? t('roleCaptainHint')
+            : selectedNode.role === 'leader' ? t('roleLeaderHint') : t('roleWorkerHint')
 
           inspector = h('aside', { className: 'wf-inspector', key: 'inspector' }, [
             h('div', { key: 'head', className: 'wf-inspector-head' }, [
@@ -1843,6 +2237,20 @@ window.__ModuleLoader__.load({
               }, h(CloseIcon, { size: 16 })),
             ]),
             h('div', { key: 'body', className: 'wf-inspector-body' }, [
+              h('label', { key: 'role', className: 'wf-field' }, [
+                h('span', { key: 'label', className: 'wf-field-label' }, t('role')),
+                h('select', {
+                  key: 'input',
+                  className: 'wf-select',
+                  value: selectedNode.role || 'worker',
+                  onChange: event => setNodeRole(selectedNode.id, event.target.value),
+                }, [
+                  h('option', { key: 'captain', value: 'captain', disabled: otherCaptainExists }, t('roleCaptain')),
+                  h('option', { key: 'leader', value: 'leader' }, t('roleLeader')),
+                  h('option', { key: 'worker', value: 'worker' }, t('roleWorker')),
+                ]),
+                h('span', { key: 'hint', className: 'wf-field-hint' }, roleHint),
+              ]),
               h('label', { key: 'name', className: 'wf-field' }, [
                 h('span', { key: 'label', className: 'wf-field-label' }, t('name')),
                 h('input', {
@@ -1942,13 +2350,24 @@ window.__ModuleLoader__.load({
         const top = Math.max(8, Math.min(menu.clientY, windowHeight - 140))
         const items = []
         if (menu.kind === 'canvas' || menu.kind === 'node') {
+          const baseX = menu.worldX - NODE_W / 2 + (menu.kind === 'node' ? 24 : 0)
+          const baseY = menu.worldY - NODE_H / 2 + (menu.kind === 'node' ? 24 : 0)
+          const existingCaptain = Boolean(selectedWorkflow && workflowHasRole(selectedWorkflow, 'captain'))
           items.push({
-            label: t('createAgent'),
+            label: t('createCaptain'),
             icon: PlusIcon,
-            onClick: () => createNodeAt(
-              menu.worldX - NODE_W / 2 + (menu.kind === 'node' ? 24 : 0),
-              menu.worldY - NODE_H / 2 + (menu.kind === 'node' ? 24 : 0),
-            ),
+            disabled: existingCaptain,
+            onClick: () => createNodeAt(baseX, baseY, 'captain'),
+          })
+          items.push({
+            label: t('createLeader'),
+            icon: PlusIcon,
+            onClick: () => createNodeAt(baseX + 18, baseY + 18, 'leader'),
+          })
+          items.push({
+            label: t('createWorker'),
+            icon: PlusIcon,
+            onClick: () => createNodeAt(baseX + 36, baseY + 36, 'worker'),
           })
         }
         if (menu.kind === 'node') {
@@ -1975,8 +2394,10 @@ window.__ModuleLoader__.load({
           key: `${item.label}-${index}`,
           type: 'button',
           role: 'menuitem',
+          disabled: Boolean(item.disabled),
           className: `wf-context-item${item.danger ? ' is-danger' : ''}`,
           onClick: () => {
+            if (item.disabled) return
             storeRef.current.contextMenu = null
             bump()
             item.onClick()
@@ -1998,12 +2419,155 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'wf-root' }, ...rootChildren)
     }
 
+    function graphViewBox(workflow) {
+      const nodes = workflow?.nodes || []
+      if (nodes.length === 0) return { x: 0, y: 0, width: 800, height: 420 }
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const node of nodes) {
+        minX = Math.min(minX, node.position.x)
+        minY = Math.min(minY, node.position.y)
+        maxX = Math.max(maxX, node.position.x + NODE_W)
+        maxY = Math.max(maxY, node.position.y + NODE_H)
+      }
+      const padding = 56
+      return {
+        x: minX - padding,
+        y: minY - padding,
+        width: Math.max(420, maxX - minX + padding * 2),
+        height: Math.max(280, maxY - minY + padding * 2),
+      }
+    }
+
+    function PreviewBody(props) {
+      const t = typeof props.t === 'function' ? props.t : translateFallback
+      const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
+      const params = tabInfo?.tab?.navigation?.params || {}
+      const project = typeof params.project === 'string' ? params.project : ''
+      const workflowId = typeof params.workflowId === 'string' ? params.workflowId : ''
+      const revision = tabInfo?.tab?.navigation?.revision ?? 0
+      const [state, setState] = useState({ loading: true, error: null, workflow: null })
+
+      useEffect(() => {
+        let cancelled = false
+        if (!project || !workflowId) {
+          setState({ loading: false, error: t('previewLoadFailed', { message: 'missing project or workflowId' }), workflow: null })
+          return () => { cancelled = true }
+        }
+        setState(previous => ({ ...previous, loading: true, error: null }))
+        apiGet(`project?path=${encodeURIComponent(project)}`).then(result => {
+          if (cancelled) return
+          const workflow = (result.workflows || []).find(item => item.id === workflowId)
+          if (!workflow) {
+            setState({ loading: false, error: t('previewLoadFailed', { message: `未找到 ${workflowId}` }), workflow: null })
+            return
+          }
+          setState({ loading: false, error: null, workflow })
+        }).catch(error => {
+          if (!cancelled) {
+            setState({ loading: false, error: t('previewLoadFailed', { message: error?.message || String(error) }), workflow: null })
+          }
+        })
+        return () => { cancelled = true }
+      }, [project, workflowId, revision])
+
+      if (state.loading) {
+        return h('div', { className: 'wf-preview' }, [
+          h('div', { key: 'loading', className: 'wf-preview-empty' }, t('previewLoading')),
+        ])
+      }
+      if (state.error) {
+        return h('div', { className: 'wf-preview' }, [
+          h('div', { key: 'error', className: 'wf-preview-empty' }, state.error),
+        ])
+      }
+      const workflow = state.workflow
+      return h('div', { className: 'wf-preview' }, [
+        h('div', { key: 'head', className: 'wf-preview-head' }, [
+          h('div', { key: 'name', className: 'wf-preview-name' }, workflow.name || t('workflowDefaultName')),
+          workflow.description ? h('div', { key: 'desc', className: 'wf-preview-desc' }, workflow.description) : null,
+          h('div', { key: 'meta', className: 'wf-preview-meta' },
+            `${t('nodeCount', { count: workflow.nodes.length })} · ${t('roleCounts', roleCounts(workflow))}`),
+        ]),
+        h('div', { key: 'canvas', className: 'wf-preview-canvas' }, [
+          workflow.nodes.length === 0
+            ? h('div', { key: 'empty', className: 'wf-preview-empty' }, t('previewEmpty'))
+            : h(WorkflowGraph, {
+              key: 'graph',
+              workflow,
+              viewBox: graphViewBox(workflow),
+              idPrefix: `wf-preview-${workflow.id}`,
+              interactive: false,
+              t,
+              modelLabelFor: node => node.model || '?',
+              effortLabelFor: node => node.reasoningEffort || t('thinkingDefault'),
+              className: 'wf-preview-svg',
+              ariaLabel: workflow.name,
+            }),
+          h('div', { key: 'hint', className: 'wf-preview-hint' }, t('previewHint')),
+        ]),
+      ])
+    }
+
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight'],
       apply(ctx) {
         const t = ctx.locale.bind('workflow')
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return () => {}
+          const style = document.createElement('style')
+          style.setAttribute('data-visual-workflow-style', '')
+          style.textContent = CSS
+          document.head.appendChild(style)
+          return () => style.remove()
+        }, 'visual-workflow: global styles')
         ctx.effect(() => ctx.locale.register('workflow', 'zh', ZH))
         ctx.effect(() => ctx.locale.register('workflow', 'en', EN))
+
+        const openPreview = (event) => {
+          if (!event?.project || !event?.workflowId) return false
+          if (!ctx.sidebarRight || typeof ctx.sidebarRight.openTab !== 'function') return false
+          try {
+            ctx.sidebarRight.openTab(WORKFLOW_PREVIEW_KIND, {
+              params: { project: event.project, workflowId: event.workflowId },
+            })
+            return true
+          } catch {
+            return false
+          }
+        }
+
+        function UiBridge() {
+          useEffect(() => {
+            let cancelled = false
+            let timer = null
+            let cursor = 0
+            async function poll() {
+              if (cancelled) return
+              try {
+                const data = await apiGet(`ui/events?after=${cursor}`)
+                for (const event of data.events || []) {
+                  if (event.type === 'preview-workflow') {
+                    if (!openPreview(event)) break
+                  }
+                  cursor = Math.max(cursor, event.seq)
+                  try { await apiPost('ui/ack', { seq: event.seq }) } catch { /* A later poll can retry. */ }
+                }
+              } catch {
+                // Polling failures are retried below.
+              }
+              if (!cancelled) timer = setTimeout(poll, 700)
+            }
+            void poll()
+            return () => {
+              cancelled = true
+              if (timer) clearTimeout(timer)
+            }
+          }, [])
+          return null
+        }
 
         function PanelIcon({ size = 18 }) {
           return h(WorkflowIcon, { size })
@@ -2021,6 +2585,24 @@ window.__ModuleLoader__.load({
           key: 'visual-workflow',
           locale: 'workflow',
         }, WorkflowPage))
+
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: WORKFLOW_PREVIEW_ID,
+          kind: WORKFLOW_PREVIEW_KIND,
+          title: () => t('previewTitle'),
+        }), 'visual-workflow: preview tab type')
+
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: WORKFLOW_PREVIEW_ID,
+          locale: 'workflow',
+        }, PreviewBody))
+
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'visual-workflow-ui-bridge',
+          order: 90,
+        }, UiBridge))
       },
     }
   },
