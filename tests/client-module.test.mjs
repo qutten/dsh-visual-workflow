@@ -31,11 +31,11 @@ const ReactMock = {
   },
 }
 
-test('client module registers the sidebar entry and main canvas with complete locales', () => {
+function registerClient(react = ReactMock) {
   assert.ok(loadedModule, 'client module should call __ModuleLoader__.load')
   assert.equal(loadedModule.id, '@local/dsh-visual-workflow')
   const plugin = loadedModule.factory((name) => {
-    if (name === 'react') return ReactMock
+    if (name === 'react') return react
     throw new Error(`unexpected module: ${name}`)
   })
   assert.deepEqual(plugin.inject, ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight'])
@@ -78,7 +78,11 @@ test('client module registers the sidebar entry and main canvas with complete lo
     },
   }
   plugin.apply(ctx)
+  return { registrations, dictionaries, tabTypes }
+}
 
+test('client module registers the sidebar entry and main canvas with complete locales', () => {
+  const { registrations, dictionaries, tabTypes } = registerClient()
   const sidebar = registrations.find(item => item.slot === 'sidebar.panellist')
   const main = registrations.find(item => item.slot === 'main')
   assert.ok(sidebar)
@@ -113,4 +117,61 @@ test('client module registers the sidebar entry and main canvas with complete lo
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort())
   assert.equal(zh.title, 'Workflow')
   assert.equal(en.title, 'Workflow')
+})
+
+test('project switch preserves invalid and failed edits until a successful save', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const refs = []
+  const { registrations } = registerClient({
+    ...ReactMock,
+    useRef(value) {
+      const ref = { current: value }
+      refs.push(ref)
+      return ref
+    },
+  })
+  const page = registrations.find(item => item.slot === 'main').registration.component
+  const tree = page({ useWorkspaces: () => [{ path: 'A' }, { path: 'B' }] })
+  const state = refs.find(ref => ref.current?.workflows).current
+  state.projectPath = 'A'
+  const elements = []
+  function visit(node) {
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (!node?.children) return
+    elements.push(node)
+    visit(node.children)
+  }
+  visit(tree)
+  const select = elements.find(node => node.props['aria-label'] === 'project')
+  const switchToB = async () => {
+    select.props.onChange({ target: { value: 'B' } })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const requests = []
+  let fail = true
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, body: options.body && JSON.parse(options.body) })
+    if (fail) throw new Error('Save failed')
+    return { ok: true, text: async () => '{}' }
+  })
+  const workflow = elements.find(node => node.children.flat().includes('newWorkflow')).props.onClick()
+  workflow.name = ''
+  await switchToB()
+  assert.equal(state.projectPath, 'A')
+  assert.equal(state.workflows[0], workflow)
+  assert.equal(state.toast.tone, 'error')
+  assert.equal(requests.length, 0)
+
+  workflow.name = 'Edited'
+  await switchToB()
+  assert.equal(state.projectPath, 'A')
+  assert.equal(state.workflows[0], workflow)
+  assert.equal(state.saveStatus.message, 'Save failed')
+  assert.equal(requests.length, 1)
+
+  fail = false
+  await switchToB()
+  assert.equal(requests[1].body.project, 'A')
+  assert.equal(requests[1].body.workflow.name, 'Edited')
+  assert.equal(state.projectPath, 'B')
 })

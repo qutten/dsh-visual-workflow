@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 export const WORKFLOW_VERSION = 1
 export const WORKFLOW_DIR_PARTS = ['.dsh', 'workflows']
@@ -224,10 +224,13 @@ export function validateWorkflow(workflow, preErrors = [], options = {}) {
   }
 
   const seenEdges = new Set()
+  const edgeIds = new Set()
   const adjacency = new Map([...nodeIds].map(id => [id, []]))
   const indegree = new Map([...nodeIds].map(id => [id, 0]))
   for (let index = 0; index < workflow.edges.length; index += 1) {
     const edge = workflow.edges[index]
+    if (edge.id && edgeIds.has(edge.id)) errors.push(`连线 ID 重复：${edge.id}`)
+    edgeIds.add(edge.id)
     const label = edge.id || `第 ${index + 1} 条连线`
     if (!edge.source || !edge.target) {
       errors.push(`连线「${label}」缺少起点或终点`)
@@ -495,6 +498,21 @@ export async function deleteWorkflow(projectPath, input) {
   }
 }
 
+async function draftPath(project, id) {
+  const dir = draftsDir(project)
+  const legacy = path.join(dir, `${safeFileBase(id)}.json`)
+  // Old filenames were lossy. Only reuse a legacy file owned by this ID.
+  try {
+    const raw = JSON.parse(await fs.readFile(legacy, 'utf8'))
+    if (raw?.id === id) return legacy
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error
+  }
+  const digest = createHash('sha256').update(id, 'utf16le').digest('hex')
+  // The prefix keeps new filenames outside the legacy 80-character namespace.
+  return path.join(dir, `visual-workflow-draft-${digest}.json`)
+}
+
 async function saveDraftDocument(projectPath, input) {
   const project = path.resolve(projectPath)
   const normalized = normalizeWorkflow(input)
@@ -506,7 +524,7 @@ async function saveDraftDocument(projectPath, input) {
   workflow.updatedAt = now
   const dir = draftsDir(project)
   await fs.mkdir(dir, { recursive: true })
-  const target = path.resolve(dir, `${safeFileBase(workflow.id)}.json`)
+  const target = await draftPath(project, workflow.id)
   if (!target.startsWith(`${path.resolve(dir)}${path.sep}`)) return { ok: false, errors: ['草稿路径越界'] }
   await atomicWrite(target, serializeWorkflow(workflow))
   return { ok: true, workflow, fileName: path.basename(target), draft: true }
@@ -529,8 +547,8 @@ export async function saveDraft(projectPath, input) {
 
 export async function loadDraft(projectPath, id) {
   const project = path.resolve(projectPath)
-  const filePath = path.join(draftsDir(project), `${safeFileBase(id)}.json`)
   try {
+    const filePath = await draftPath(project, id)
     const raw = JSON.parse(await fs.readFile(filePath, 'utf8'))
     const normalized = normalizeWorkflow(raw, { fileName: path.basename(filePath) })
     const validation = validateWorkflow(normalized.workflow, normalized.errors)
@@ -547,8 +565,8 @@ export async function loadDraft(projectPath, id) {
 
 export async function deleteDraft(projectPath, id) {
   const project = path.resolve(projectPath)
-  const target = path.join(draftsDir(project), `${safeFileBase(id)}.json`)
   try {
+    const target = await draftPath(project, id)
     await fs.unlink(target)
     return { ok: true, deleted: path.basename(target) }
   } catch (error) {

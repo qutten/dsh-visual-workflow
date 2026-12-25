@@ -240,6 +240,35 @@ test('saveWorkflow rejects unsafe file names and duplicate workflow ids', async 
   assert.match(second.errors.join('\n'), /ID 与现有文件/)
 })
 
+test('draft reads, updates and deletion distinguish Chinese IDs and legacy files', async t => {
+  const project = await makeTempProject(t)
+  await fs.mkdir(draftsDir(project), { recursive: true })
+  await fs.writeFile(path.join(draftsDir(project), '_.json'), JSON.stringify(workflow({ id: '设计' })))
+  assert.equal((await loadDraft(project, '测试')).missing, true)
+  assert.equal((await deleteDraft(project, '测试')).deleted, null)
+  assert.equal((await loadDraft(project, '设计')).workflow.id, '设计')
+  const ids = ['设计', '测试', '审核', '_']
+  const results = await Promise.all(ids.map(id => saveDraft(project, workflow({ id }))))
+  assert.ok(results.every(result => result.ok))
+  assert.equal(new Set(results.map(result => result.fileName)).size, ids.length)
+  await saveDraft(project, workflow({ id: '测试', name: '更新' }))
+  assert.equal((await loadDraft(project, '测试')).workflow.name, '更新')
+  await deleteDraft(project, '测试')
+  assert.equal((await loadDraft(project, '测试')).missing, true)
+  for (const id of ['设计', '审核', '_']) assert.equal((await loadDraft(project, id)).workflow.id, id)
+})
+
+test('duplicate edge IDs on distinct connections cannot replace a valid workflow', async t => {
+  const project = await makeTempProject(t)
+  const graph = workflow()
+  assert.ok((await saveWorkflow(project, graph)).ok)
+  graph.nodes.push(node('c', 'C'))
+  graph.edges.push({ id: 'e1', source: 'b', target: 'c' })
+  assert.match((await saveWorkflow(project, graph)).errors.join(' '), /连线 ID 重复/)
+  assert.equal((await saveDraft(project, graph)).ok, false)
+  assert.equal((await listWorkflows(project)).workflows[0].edges.length, 1)
+})
+
 test('captain drafts stay outside runnable workflows until promoted', async (t) => {
   const project = await makeTempProject(t)
   const draft = workflow({ id: 'wf-draft', name: '队长草稿' })

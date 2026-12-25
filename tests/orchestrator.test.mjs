@@ -459,6 +459,16 @@ test('workflow option labels stay unique when a name looks like a suffixed dupli
   }
 })
 
+test('concurrent deliveries of the same message prompt only once', async t => {
+  const project = await makeProject(t)
+  assert.ok((await saveWorkflow(project, hierarchicalWorkflow())).ok)
+  const runtime = makeFakeRuntime({ project, behaviors: {}, answer: NO_WORKFLOW_LABEL })
+  const agent = makeAgent(project)
+  const deliver = () => handlePreStep(runtime.ctx, preStepPayload(agent), async () => ({ kind: 'enter', messages: [] }))
+  await Promise.all([deliver(), deliver(), deliver()])
+  assert.equal(runtime.asked.length, 1)
+})
+
 test('the same message id in two sessions is asked once per session', async (t) => {
   const project = await makeProject(t)
   const wf = makeWorkflow([makeNode('cap', '队长', { role: 'captain' })], [], { id: 'wf-sessions', name: '会话去重' })

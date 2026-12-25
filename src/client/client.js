@@ -425,10 +425,13 @@ window.__ModuleLoader__.load({
         if (captainCount > 1) errors.push(tr('captainOnlyOne'))
       }
       const seenEdges = new Set()
+      const edgeIds = new Set()
       const adjacency = new Map([...ids].map(id => [id, []]))
       const indegree = new Map([...ids].map(id => [id, 0]))
       for (let index = 0; index < edges.length; index += 1) {
         const edge = edges[index]
+        if (edge.id && edgeIds.has(edge.id)) errors.push(`连线 ID 重复：${edge.id}`)
+        edgeIds.add(edge.id)
         const label = edge.id || `第 ${index + 1} 条连线`
         if (!edge.source || !edge.target) {
           errors.push(`连线「${label}」缺少起点或终点`)
@@ -1314,6 +1317,10 @@ window.__ModuleLoader__.load({
       function deleteEdge(edgeId) {
         const workflow = currentWorkflow()
         if (!workflow) return
+        if (workflow.edges.filter(edge => edge.id === edgeId).length > 1) {
+          showToast(`连线 ID 重复：${edgeId}`, 'error')
+          return
+        }
         const state = storeRef.current
         updateWorkflow(workflow.id, current => ({
           ...current,
@@ -1479,8 +1486,11 @@ window.__ModuleLoader__.load({
         const state = storeRef.current
         if (!project || project === state.projectPath) return
         await flushAllDirty()
+        if (dirtyIdsRef.current.size > 0 || saveInFlightRef.current.size > 0) {
+          showToast(tRef.current('fixUnsavedFirst'), 'error')
+          return
+        }
         clearAllSaveTimers()
-        dirtyIdsRef.current.clear()
         state.projectPath = project
         state.projectTouched = true
         state.workflows = []

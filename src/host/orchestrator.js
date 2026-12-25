@@ -560,8 +560,7 @@ export async function handlePreStep(ctx, payload, next) {
   const messageKeys = humanMessages.map((message, index) => (
     `${sessionKey}:${message.id ? String(message.id) : `${String(turn)}:${index}`}`
   ))
-  const pendingKeys = messageKeys.filter(key => !handledMessages.has(key))
-  if (pendingKeys.length === 0) return next()
+  if (messageKeys.every(key => handledMessages.has(key))) return next()
 
   let listed
   try {
@@ -573,7 +572,14 @@ export async function handlePreStep(ctx, payload, next) {
   const workflows = listed.workflows
   if (workflows.length === 0) return next()
 
-  for (const key of pendingKeys) markMessageHandled(key)
+  // Another delivery may have claimed these messages while the files loaded.
+  const pendingMessages = humanMessages.filter((_, index) => {
+    const key = messageKeys[index]
+    if (handledMessages.has(key)) return false
+    markMessageHandled(key)
+    return true
+  })
+  if (!pendingMessages.length) return next()
   const { labels, question } = buildWorkflowQuestion(workflows)
   let answer
   try {
@@ -590,7 +596,7 @@ export async function handlePreStep(ctx, payload, next) {
   const chosen = pickWorkflowFromAnswer(workflows, labels, answer)
   if (!chosen) return next()
 
-  const taskText = extractTaskText(messages)
+  const taskText = extractTaskText(pendingMessages)
   const execution = await runWorkflow(ctx, agent, chosen, { project, taskText, signal })
   throwIfAborted(signal)
   const base = await next()
