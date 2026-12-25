@@ -21,6 +21,7 @@
     "package.json"
   ],
   "scripts": {
+    "build:npm": "node scripts/build-npm.mjs",
     "test": "node --test tests/*.test.mjs",
     "check": "node --check src/host/index.js && node --check src/host/storage.js && node --check src/host/catalog.js && node --check src/host/prompt.js && node --check src/host/orchestrator.js && node --check src/host/command.js && node --check src/host/generator.js && node --check src/host/captain-tool.js && node --check src/host/ui-events.js && node --check src/client/client.js"
   },

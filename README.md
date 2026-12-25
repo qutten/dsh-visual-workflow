@@ -1,6 +1,6 @@
 # 可视化 Workflow 插件
 
-`@local/dsh-visual-workflow` 是 DeepSeek Harness 的本地插件：在左侧栏提供固定的 **Workflow** 入口，用 SVG 矢量画布编辑三级 Agent 工作流，并通过 `/workflow` 或普通新消息调用。
+`dsh-plugin-visual-workflow` 是 DeepSeek Harness 的插件：在左侧栏提供固定的 **Workflow** 入口，用 SVG 矢量画布编辑三级 Agent 工作流，并通过 `/workflow` 或普通新消息调用。
 
 ![Workflow 矢量画布](docs/images/workflow-editor.png)
 
@@ -30,19 +30,22 @@
 
 ## 安装
 
-本项目已安装到当前 desktop profile。重新安装或在新 profile 安装时使用：
+打开 DSH 的 **插件 → 添加插件**，粘贴以下 npm 包名并点击 **安装**。刷新页面后，左侧栏会出现 **Workflow** 入口。
 
-```text
-plugin_manager action=install_bundle target="C:\Users\maipp\Pictures\插件"
-```
+~~~text
+dsh-plugin-visual-workflow
+~~~
 
-如果是原地更新已有安装，可让插件重新加载：
+如果镜像暂未同步，请切换到 npm 官方源。已安装本地开发版的用户请勿同时启用两个版本，它们使用相同的插件入口。
 
-```text
-plugin_manager action=set_plugin target="include:visual-workflow" enabled=true
-```
+也可以在终端运行第一条命令查看安装指引。第二条命令将插件导出到新目录，复制输出的绝对路径到 DSH 的 **添加插件** 即可从本地安装。
 
-安装后刷新 DSH 页面，左侧栏会出现 **Workflow** 入口。
+~~~sh
+npx dsh-plugin-visual-workflow@latest
+npx dsh-plugin-visual-workflow@latest --extract ./workflow-plugin
+~~~
+
+npx 不修改 DSH 配置。安装和启用由 DSH 插件管理器完成。
 
 ## 开发与验证
 
