@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-visual-workflow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "SVG visual workflow editor and hierarchical multi-agent runner for DeepSeek Harness.",
   "type": "module",

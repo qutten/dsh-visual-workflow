@@ -41,3 +41,9 @@
 - 修改后运行 `npm test` 和 `npm run check`。
 - 安装/重载后用 `cordis_inspect` 或 `plugin_manager` 检查插件行、工具与槽位激活状态，并在真实 DSH 页面验证 SVG 画布、底部连线、角色限制、自动保存、`/workflow`、右侧栏预览与聊天调用。
 - 未实际运行的验证不得写成已通过。
+
+## GitHub 与 npm 同步发布
+
+- 每次向 GitHub 的 `main` 分支推送更新时，必须同步发布 npm 包 `dsh-plugin-visual-workflow`，包括仅修改 README 或其他文档的更新。
+- 发布前按语义化版本规则递增根目录 `package.json` 的版本号，将版本变更与本次更新一同提交。完成上述测试和检查后，从同一提交运行 `npm run build:npm`，核对构建输出中的版本、README 和资源，仅发布生成的公开包，保留根包的私有配置。
+- 发布后核对 GitHub 远端提交、npm 官方源的 `latest` 版本和 `npx dsh-plugin-visual-workflow@latest --version` 的输出。若任一端失败或仍待审批，明确报告已完成的步骤、阻塞原因和待办事项，核验两端一致后才能报告同步完成。
