@@ -251,3 +251,20 @@ test('/workflow without a task or workflows returns a clear error without callin
   assert.match(result.text, /没有可用的 workflow/)
   assert.equal(runtime.asked.length, 0)
 })
+
+test('/workflow with existing workflows but no task text errors before asking', async (t) => {
+  const project = await makeProject(t)
+  await saveCommandWorkflow(project)
+  const runtime = makeRuntime({ answer: '使用：命令测试流' })
+  const { agent, followups } = makeAgent(project, [])
+  const result = await executeWorkflowCommand(runtime.ctx, {
+    agent,
+    rawInput: '',
+    signal: new AbortController().signal,
+  })
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /请在 \/workflow 后写明任务/)
+  assert.equal(runtime.asked.length, 0)
+  assert.equal(runtime.started.length, 0)
+  assert.equal(followups.length, 0)
+})

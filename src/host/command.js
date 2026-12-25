@@ -65,6 +65,9 @@ export async function executeWorkflowCommand(ctx, invocation) {
   }
 
   if (listed.workflows.length > 0) {
+    if (!taskText) {
+      return { kind: 'error', text: '请在 /workflow 后写明任务，或先在对话中发送任务描述，再使用 /workflow。' }
+    }
     const { labels, question } = buildExistingQuestion(listed.workflows)
     let answer
     try {
@@ -77,9 +80,6 @@ export async function executeWorkflowCommand(ctx, invocation) {
     if (!selected || selected === CANCEL_LABEL) return { kind: 'success', text: '已取消。' }
     const chosen = pickWorkflowFromAnswer(listed.workflows, labels, answer)
     if (!chosen) return { kind: 'error', text: '没有识别到所选的 workflow，请重试。' }
-    if (!taskText) {
-      return { kind: 'error', text: '请在 /workflow 后写明任务，或先在对话中发送任务描述，再使用 /workflow。' }
-    }
     let execution
     try {
       execution = await runWorkflow(ctx, agent, chosen, { project, taskText, signal })

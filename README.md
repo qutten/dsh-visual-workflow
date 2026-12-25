@@ -51,7 +51,7 @@ npm test
 npm run check
 ```
 
-当前结果：28 项 Node 测试全部通过；`npm run check` 通过；隔离 DSH Web 0.4.0-alpha.1 实例完成矢量编辑器、`/workflow` 自动建流与右侧栏预览、已有 workflow 列表选择、普通新消息触发 workflow 的端到端验证。
+当前结果：37 项 Node 测试全部通过（含本轮 bug 修复回归）；`npm run check` 通过。隔离 DSH Web 0.4.0-alpha.1 端到端验证为修复前的历史记录，本轮未重跑。
 
 ## 目录
 

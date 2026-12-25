@@ -121,3 +121,47 @@ test('generateWorkflowDraft retries after an invalid graph and uses the current 
   assert.equal(calls[0].reasoningEffort, 'high')
   assert.match(calls[1].messages[0].content[0].text, /只能有一个队长/)
 })
+
+test('prepareGeneratedWorkflow rejects models and thinking levels that are not in the catalog', () => {
+  const catalog = {
+    providers: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-a', name: 'Mock A', reasoningEfforts: [{ id: 'high' }] }] }],
+    defaultSelection: { provider: 'mock', model: 'mock-a', reasoningEffort: 'high' },
+  }
+  const base = {
+    name: '模型校验',
+    nodes: [
+      { id: 'cap', name: '队长', role: 'captain', instruction: '汇报', provider: 'mock', model: 'mock-a' },
+      { id: 'w', name: '普通', role: 'worker', instruction: '执行', provider: 'ghost-provider', model: 'ghost-model' },
+    ],
+    edges: [{ source: 'cap', target: 'w' }],
+  }
+  const ghost = prepareGeneratedWorkflow(base, { catalog, defaultSelection: catalog.defaultSelection })
+  assert.equal(ghost.ok, false)
+  assert.match(ghost.errors.join('\n'), /不可用的模型供应商：ghost-provider/)
+
+  const wrongEffort = prepareGeneratedWorkflow({
+    ...base,
+    nodes: base.nodes.map(node => node.id === 'w' ? { ...node, provider: 'mock', model: 'mock-a', reasoningEffort: 'ultra' } : node),
+  }, { catalog, defaultSelection: catalog.defaultSelection })
+  assert.equal(wrongEffort.ok, false)
+  assert.match(wrongEffort.errors.join('\n'), /思考等级.*不可用：ultra/)
+})
+
+test('generateWorkflowDraft retries with the model validation error when the model invents a model id', async () => {
+  const calls = []
+  const ghost = {
+    ...VALID_WORKFLOW,
+    id: 'wf-ghost',
+    nodes: VALID_WORKFLOW.nodes.map(node => node.id === 'worker' ? { ...node, provider: 'mock', model: 'mock-missing' } : node),
+  }
+  const llm = makeLlm([JSON.stringify(ghost), JSON.stringify(VALID_WORKFLOW)], calls)
+  const ctx = { get(name) { return name === 'llm' ? llm : undefined } }
+  const result = await generateWorkflowDraft(ctx, makeAgent('C:/project'), {
+    project: 'C:/project',
+    taskText: '请调研 DSH 插件机制',
+    signal: new AbortController().signal,
+  })
+  assert.equal(result.attempts, 2)
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].messages[0].content[0].text, /不可用的模型：mock\/mock-missing/)
+})

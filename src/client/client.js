@@ -1080,7 +1080,10 @@ window.__ModuleLoader__.load({
       }
 
       async function flushAllDirty() {
-        for (const id of [...dirtyIdsRef.current]) await flushSave(id)
+        // In-flight saves have already left dirtyIdsRef; await them as well so
+        // refresh/switch cannot reload stale data underneath a pending write.
+        const ids = new Set([...saveInFlightRef.current.keys(), ...dirtyIdsRef.current])
+        for (const id of ids) await flushSave(id)
       }
 
       function updateWorkflow(workflowId, updater) {
@@ -1424,6 +1427,7 @@ window.__ModuleLoader__.load({
         try {
           const query = project ? `?path=${encodeURIComponent(project)}` : ''
           const result = await apiGet(`models${query}`)
+          if (project && storeRef.current.projectPath !== project) return
           state.models = {
             providers: result.providers || [],
             defaultSelection: result.defaultSelection || null,

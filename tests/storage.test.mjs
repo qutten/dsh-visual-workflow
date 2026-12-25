@@ -272,3 +272,18 @@ test('captain drafts stay outside runnable workflows until promoted', async (t) 
   assert.equal((await loadDraft(project, 'wf-draft')).missing, true)
   assert.equal((await fs.readdir(draftsDir(project))).length, 0)
 })
+
+test('null coordinates and viewport values are rejected instead of becoming zero', () => {
+  const normalized = normalizeWorkflow({
+    version: 1,
+    id: 'wf-null-coords',
+    name: '坐标校验',
+    nodes: [node('a', 'A', { role: 'captain', position: { x: null, y: null } })],
+    edges: [],
+    viewport: { x: null, y: 0, zoom: 1 },
+  })
+  const validation = validateWorkflow(normalized.workflow, normalized.errors)
+  assert.equal(validation.ok, false)
+  assert.match(validation.errors.join('\n'), /缺少有效坐标/)
+  assert.match(validation.errors.join('\n'), /viewport 无效/)
+})

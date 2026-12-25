@@ -44,10 +44,34 @@ function selectionForAgent(agent, defaultSelection, catalog) {
   return { provider: provider.id, model: model.id, reasoningEffort }
 }
 
+function unavailableModelErrors(nodes, catalog) {
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers : []
+  if (providers.length === 0) return []
+  const errors = []
+  nodes.forEach((node, index) => {
+    if (!node || typeof node !== 'object') return
+    const label = String(node.name || node.id || `第 ${index + 1} 个节点`).trim()
+    const provider = providers.find(item => item.id === node.provider)
+    if (!provider) {
+      errors.push(`节点「${label}」使用了不可用的模型供应商：${String(node.provider ?? '')}`)
+      return
+    }
+    const model = (provider.models ?? []).find(item => item.id === node.model)
+    if (!model) {
+      errors.push(`节点「${label}」使用了不可用的模型：${provider.id}/${String(node.model ?? '')}`)
+      return
+    }
+    if (node.reasoningEffort && !(model.reasoningEfforts ?? []).some(effort => effort.id === node.reasoningEffort)) {
+      errors.push(`节点「${label}」的思考等级在 ${provider.id}/${model.id} 上不可用：${String(node.reasoningEffort)}`)
+    }
+  })
+  return errors
+}
+
 /**
  * Normalize model-authored workflow JSON into a valid, executable workflow.
- * Layout, ids, and default model selection are filled in; role and graph
- * constraints remain validated rather than invented.
+ * Layout, ids, and default model selection are filled in; role, graph, and
+ * catalog constraints remain validated rather than invented.
  */
 export function prepareGeneratedWorkflow(raw, { catalog, defaultSelection, taskText = '' } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -94,7 +118,8 @@ export function prepareGeneratedWorkflow(raw, { catalog, defaultSelection, taskT
   }
   const normalized = normalizeWorkflow(source)
   const validation = validateWorkflow(normalized.workflow, normalized.errors, { requireAtLeastOneNode: true })
-  if (!validation.ok) return { ok: false, errors: validation.errors }
+  const errors = [...validation.errors, ...unavailableModelErrors(source.nodes, catalog)]
+  if (errors.length > 0) return { ok: false, errors }
   return { ok: true, workflow: normalized.workflow }
 }
 

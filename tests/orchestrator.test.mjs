@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { saveWorkflow } from '../src/host/storage.js'
 import {
   NO_WORKFLOW_LABEL,
+  buildWorkflowQuestion,
   handlePreStep,
+  pickWorkflowFromAnswer,
   resetHandledTurnsForTests,
   runWorkflow,
 } from '../src/host/orchestrator.js'
@@ -441,4 +443,73 @@ test('the hierarchical scheduler respects the shared subagent capacity limit', a
   assert.equal(execution.status, 'success')
   assert.equal(execution.completed.length, 3)
   assert.equal(execution.sinks.length, 3)
+})
+
+test('workflow option labels stay unique when a name looks like a suffixed duplicate', () => {
+  const workflows = [
+    { id: 'wf-a', name: '同名', nodes: [], edges: [] },
+    { id: 'wf-b', name: '同名', nodes: [], edges: [] },
+    { id: 'wf-c', name: '同名 (1)', nodes: [], edges: [] },
+  ]
+  const { labels } = buildWorkflowQuestion(workflows)
+  assert.equal(new Set(labels).size, labels.length)
+  for (let index = 0; index < workflows.length; index += 1) {
+    const answer = { answers: [{ id: 'workflow-choice', selected: [labels[index]] }] }
+    assert.equal(pickWorkflowFromAnswer(workflows, labels, answer)?.id, workflows[index].id)
+  }
+})
+
+test('the same message id in two sessions is asked once per session', async (t) => {
+  const project = await makeProject(t)
+  const wf = makeWorkflow([makeNode('cap', '队长', { role: 'captain' })], [], { id: 'wf-sessions', name: '会话去重' })
+  assert.equal((await saveWorkflow(project, wf)).ok, true)
+  const runtime = makeFakeRuntime({ project, behaviors: {}, answer: NO_WORKFLOW_LABEL })
+  const next = async () => ({ kind: 'enter', messages: [] })
+  const message = { ...humanMessage('同一消息 ID'), id: 'shared-message' }
+  await handlePreStep(runtime.ctx, preStepPayload(makeAgent(project, { id: 'session-a' }), { messages: [message] }), next)
+  await handlePreStep(runtime.ctx, preStepPayload(makeAgent(project, { id: 'session-a' }), { messages: [message] }), next)
+  await handlePreStep(runtime.ctx, preStepPayload(makeAgent(project, { id: 'session-b' }), { messages: [message] }), next)
+  assert.equal(runtime.asked.length, 2)
+})
+
+test('duplicate edges cannot run the same node twice', async (t) => {
+  const project = await makeProject(t)
+  const wf = makeWorkflow(
+    [makeNode('cap', '队长', { role: 'captain' }), makeNode('w', 'W', { role: 'worker' })],
+    [{ source: 'cap', target: 'w' }, { source: 'cap', target: 'w' }],
+    { id: 'wf-dup-edges', name: '重复边' },
+  )
+  const runtime = makeFakeRuntime({ project, behaviors: { W: { output: 'W-out' } } })
+  const execution = await runWorkflow(runtime.ctx, makeAgent(project), wf, {
+    project,
+    taskText: '重复边测试',
+    signal: new AbortController().signal,
+  })
+  assert.deepEqual(runtime.started.map(item => item.nodeName), ['W'])
+  assert.equal(execution.status, 'success')
+  assert.equal(execution.completed.length, 1)
+})
+
+test('a worker connected to both the captain and a leader runs only once under its leader', async (t) => {
+  const project = await makeProject(t)
+  const wf = makeWorkflow(
+    [makeNode('cap', '队长', { role: 'captain' }), makeNode('lead', 'L', { role: 'leader' }), makeNode('w', 'W', { role: 'worker' })],
+    [
+      { source: 'cap', target: 'lead' },
+      { source: 'cap', target: 'w' },
+      { source: 'lead', target: 'w' },
+    ],
+    { id: 'wf-multi-parent', name: '多父节点' },
+  )
+  const runtime = makeFakeRuntime({ project, behaviors: { W: { output: 'W-out' }, L: { output: 'L-out' } } })
+  const execution = await runWorkflow(runtime.ctx, makeAgent(project), wf, {
+    project,
+    taskText: '多父节点测试',
+    signal: new AbortController().signal,
+  })
+  assert.deepEqual(runtime.started.map(item => item.nodeName).sort(), ['L', 'W'])
+  const leadStart = runtime.started.find(item => item.nodeName === 'L')
+  assert.match(leadStart.spec.prompt[0].text, /W-out/)
+  assert.equal(execution.status, 'success')
+  assert.deepEqual(execution.branches.map(branch => branch.id), ['lead'])
 })

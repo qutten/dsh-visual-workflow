@@ -94,11 +94,19 @@ export function describeWorkflow(workflow) {
 }
 
 export function buildWorkflowQuestion(workflows) {
-  const counts = new Map()
-  for (const workflow of workflows) counts.set(workflow.name, (counts.get(workflow.name) ?? 0) + 1)
-  const labels = workflows.map((workflow, index) => {
-    const duplicate = (counts.get(workflow.name) ?? 0) > 1
-    return `使用：${workflow.name}${duplicate ? ` (${index + 1})` : ''}`
+  // Labels are the only value the question answer carries back, so they must
+  // be unique even when a workflow name already looks like a suffixed label.
+  const usedLabels = new Set()
+  const labels = workflows.map(workflow => {
+    const base = `使用：${workflow.name}`
+    let label = base
+    let suffix = 1
+    while (usedLabels.has(label)) {
+      suffix += 1
+      label = `${base} (${suffix})`
+    }
+    usedLabels.add(label)
+    return label
   })
   const options = workflows.map((workflow, index) => ({
     label: labels[index],
@@ -364,13 +372,30 @@ export async function runWorkflow(ctx, agent, workflow, options = {}) {
   }
 
   const children = new Map(nodes.map(node => [node.id, []]))
+  const seenChildren = new Map(nodes.map(node => [node.id, new Set()]))
   for (const edge of workflow.edges ?? []) {
     if (!byId.has(edge.source) || !byId.has(edge.target) || edge.source === edge.target) continue
+    const seen = seenChildren.get(edge.source)
+    if (seen.has(edge.target)) continue
+    seen.add(edge.target)
     children.get(edge.source).push(edge.target)
+  }
+  // A worker may be connected to the captain and to one or more leaders (the
+  // graph rules allow it). It must still run exactly once: the first leader
+  // that owns it is its supervisor; without a leader parent it reports to the
+  // captain directly.
+  const workerSupervisor = new Map()
+  for (const node of nodes) {
+    if (node.role !== 'worker') continue
+    const leaderParent = nodes.find(candidate => (
+      candidate.role === 'leader' && (children.get(candidate.id) ?? []).includes(node.id)
+    ))
+    workerSupervisor.set(node.id, leaderParent ? leaderParent.id : null)
   }
   const topLevel = (children.get(captain.id) ?? [])
     .map(id => byId.get(id))
     .filter(node => node && node.role !== 'captain')
+    .filter(node => node.role !== 'worker' || !workerSupervisor.get(node.id))
   const topLevelIds = new Set(topLevel.map(node => node.id))
 
   const status = new Map(nodes.map(node => [node.id, { state: 'pending' }]))
@@ -403,7 +428,7 @@ export async function runWorkflow(ctx, agent, workflow, options = {}) {
   const runLeaderBranch = async (leader) => {
     const workers = (children.get(leader.id) ?? [])
       .map(id => byId.get(id))
-      .filter(node => node && node.role === 'worker')
+      .filter(node => node && node.role === 'worker' && workerSupervisor.get(node.id) === leader.id)
     const workerOutcomes = await Promise.all(workers.map(worker => runWorker(worker, leader)))
     throwIfAborted(signal)
     if (workerOutcomes.some(outcome => outcome.aborted)) throw abortError(signal)
@@ -529,8 +554,11 @@ export async function handlePreStep(ctx, payload, next) {
   const project = agent.session?.header?.cwd
   if (!project) return next()
 
+  // Agent id is the session id in DSH. Scope message ids to the session so a
+  // forked or imported session that reuses a message id still gets asked.
+  const sessionKey = String(agent.id ?? agent.session?.id ?? 'main')
   const messageKeys = humanMessages.map((message, index) => (
-    message.id ? String(message.id) : `${String(agent.id)}:${String(turn)}:${index}`
+    `${sessionKey}:${message.id ? String(message.id) : `${String(turn)}:${index}`}`
   ))
   const pendingKeys = messageKeys.filter(key => !handledMessages.has(key))
   if (pendingKeys.length === 0) return next()

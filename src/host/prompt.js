@@ -62,7 +62,9 @@ export function recentConversationText(agent, limit = 6000) {
     const chunks = []
     for (const message of messages) {
       if (!message || (message.role !== 'user' && message.role !== 'assistant')) continue
-      if (message.source?.kind === 'runtime-context') continue
+      // User-role messages also carry injected workflow reports and runtime
+      // context; only real human messages belong in the planning context.
+      if (message.role === 'user' && message.source?.kind !== 'user') continue
       const text = extractText(message.content)
       if (!text) continue
       chunks.push(`${message.role === 'user' ? '用户' : '助手'}：${text}`)
