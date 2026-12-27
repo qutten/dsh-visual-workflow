@@ -85,7 +85,7 @@ export function recentConversationText(agent, limit = 6000) {
   }
 }
 
-function nameCounts(workflow) {
+export function nameCounts(workflow) {
   const counts = new Map()
   for (const node of workflow.nodes) counts.set(node.name, (counts.get(node.name) ?? 0) + 1)
   return counts
@@ -97,8 +97,7 @@ export function nodeDisplayName(node, counts) {
   return `${node.name} [${String(node.id).slice(-4)}]`
 }
 
-export function buildWorkerPrompt({ workflow, worker, supervisor, taskText }) {
-  const counts = nameCounts(workflow)
+export function buildWorkerPrompt({ workflow, worker, supervisor, taskText, counts = nameCounts(workflow) }) {
   const supervisorRole = supervisor?.role === 'leader' ? '领队' : '队长'
   const sections = [
     `你是可视化工作流「${workflow.name}」中的普通 Agent「${nodeDisplayName(worker, counts)}」。你向${supervisorRole}「${supervisor ? nodeDisplayName(supervisor, counts) : '（未指定）'}」负责，只完成分配给你的职责，不直接向用户提问。`,
@@ -112,8 +111,7 @@ export function buildWorkerPrompt({ workflow, worker, supervisor, taskText }) {
   return sections.join('\n\n')
 }
 
-export function buildLeaderPrompt({ workflow, leader, captain, workers = [], workerResults = [], taskText }) {
-  const counts = nameCounts(workflow)
+export function buildLeaderPrompt({ workflow, leader, captain, workers = [], workerResults = [], taskText, counts = nameCounts(workflow) }) {
   const sections = [
     `你是可视化工作流「${workflow.name}」中的领队「${nodeDisplayName(leader, counts)}」。你是真实的 DSH 子 Agent，向队长（当前对话主 Agent）负责：先审阅固定普通 Agent 的汇报，必要时临时创建普通 Agent 协助，最后向队长提交清晰、可核验的报告。`,
     `## 领队指令\n${leader.instruction.trim()}`,
@@ -126,8 +124,9 @@ export function buildLeaderPrompt({ workflow, leader, captain, workers = [], wor
   if (workers.length === 0) {
     sections.push('## 固定普通 Agent 的汇报\n（本节点没有预设的固定普通 Agent）')
   } else {
+    const resultsById = new Map(workerResults.map(result => [result.id, result]))
     const reports = workers.map(worker => {
-      const outcome = workerResults.find(item => item.id === worker.id) ?? { state: 'skipped', reason: '未执行' }
+      const outcome = resultsById.get(worker.id) ?? { state: 'skipped', reason: '未执行' }
       const name = nodeDisplayName(worker, counts)
       if (outcome.state === 'completed') {
         const output = String(outcome.output ?? '').trim() || '（无文本输出）'
@@ -234,16 +233,17 @@ export function buildWorkflowResultText({ workflow, execution, taskText = '' }) 
     lines.push(`## 分支汇报\n${parts.join('\n\n')}`)
   }
 
+  const nodesById = new Map(workflow.nodes.map(node => [node.id, node]))
   if (failed.length > 0) {
     lines.push(`## 失败节点\n${failed.map(item => {
-      const node = workflow.nodes.find(candidate => candidate.id === item.id)
+      const node = nodesById.get(item.id)
       const name = node ? nodeDisplayName(node, counts) : item.id
       return `- ${name}：${item.error || '未知错误'}`
     }).join('\n')}`)
   }
   if (skipped.length > 0) {
     lines.push(`## 未执行节点\n${skipped.map(item => {
-      const node = workflow.nodes.find(candidate => candidate.id === item.id)
+      const node = nodesById.get(item.id)
       const name = node ? nodeDisplayName(node, counts) : item.id
       return `- ${name}：${item.reason || '未执行'}`
     }).join('\n')}`)

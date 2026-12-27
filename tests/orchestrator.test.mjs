@@ -445,6 +445,42 @@ test('the hierarchical scheduler respects the shared subagent capacity limit', a
   assert.equal(execution.sinks.length, 3)
 })
 
+test('aborting a busy workflow disposes the active worker and rejects queued work', async t => {
+  const project = await makeProject(t)
+  const workflow = makeWorkflow(
+    [makeNode('c', 'Captain', { role: 'captain' }), makeNode('a', 'A'), makeNode('b', 'B')],
+    [{ source: 'c', target: 'a' }, { source: 'c', target: 'b' }],
+  )
+  const runtime = makeFakeRuntime({ project, capacityLimit: 1, behaviors: { A: { delayMs: 1000 } } })
+  const controller = new AbortController()
+  const execution = runWorkflow(runtime.ctx, makeAgent(project), workflow, { project, signal: controller.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort(new Error('cancel execution'))
+  await assert.rejects(execution, /cancel execution/)
+  assert.deepEqual(runtime.events, ['start:A', 'dispose:A'])
+})
+
+test('shared workers follow leader declaration order and branches follow edge order', async t => {
+  const project = await makeProject(t)
+  const workflow = makeWorkflow(
+    [
+      makeNode('c', 'Captain', { role: 'captain' }),
+      makeNode('a', 'A', { role: 'leader' }),
+      makeNode('b', 'B', { role: 'leader' }),
+      makeNode('w', 'Worker'),
+    ],
+    [
+      { source: 'c', target: 'b' }, { source: 'c', target: 'a' },
+      { source: 'b', target: 'w' }, { source: 'a', target: 'w' },
+    ],
+  )
+  const runtime = makeFakeRuntime({ project, behaviors: {} })
+  const result = await runWorkflow(runtime.ctx, makeAgent(project), workflow, { project })
+  assert.deepEqual(result.sinks, ['b', 'a'])
+  assert.deepEqual(result.branches.map(branch => branch.children.map(child => child.id)), [[], ['w']])
+  assert.equal(runtime.started.length, 3)
+})
+
 test('workflow option labels stay unique when a name looks like a suffixed duplicate', () => {
   const workflows = [
     { id: 'wf-a', name: '同名', nodes: [], edges: [] },

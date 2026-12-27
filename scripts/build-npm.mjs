@@ -11,8 +11,10 @@ const files = [
   'bin/workflow.mjs', 'cordis.patch.yml', 'src/client/client.js',
   'assets/icon.svg', 'locale/en.json', 'locale/zh.json', 'docs/DETAIL.md',
   ...['workflow-editor', 'chat-workflow-preview', 'chat-workflow-result'].map(id => 'docs/images/' + id + '.png'),
-  ...['index', 'storage', 'catalog', 'prompt', 'orchestrator', 'command', 'generator', 'captain-tool', 'ui-events']
-    .map(id => 'src/host/' + id + '.js'),
+  ...[
+    'index', 'common', 'workflow', 'storage', 'catalog', 'prompt',
+    'orchestrator', 'subagents', 'command', 'generator', 'captain-tool', 'ui-events',
+  ].map(id => 'src/host/' + id + '.js'),
 ]
 for (const file of files) {
   const target = join(out, file)

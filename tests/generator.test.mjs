@@ -1,6 +1,6 @@
 import test, { beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { resetCatalogCacheForTests } from '../src/host/catalog.js'
+import { buildModelCatalog, resetCatalogCacheForTests } from '../src/host/catalog.js'
 import {
   generateWorkflowDraft,
   parseGeneratedJson,
@@ -8,6 +8,22 @@ import {
 } from '../src/host/generator.js'
 
 beforeEach(() => resetCatalogCacheForTests())
+
+test('concurrent catalog reads share a lookup only within the same LLM service', async t => {
+  const first = makeLlm([])
+  const second = makeLlm([])
+  const lookup = t.mock.method(first, 'listModels')
+  second.listModels = async () => [{ id: 'other' }]
+  const [a, b, c] = await Promise.all([
+    buildModelCatalog({ get: () => first }),
+    buildModelCatalog({ get: () => first }),
+    buildModelCatalog({ get: () => second }),
+  ])
+  assert.equal(lookup.mock.callCount(), 1)
+  assert.equal(a, b)
+  assert.equal(a.providers[0].models[0].id, 'mock-a')
+  assert.equal(c.providers[0].models[0].id, 'other')
+})
 
 const VALID_WORKFLOW = {
   version: 1,

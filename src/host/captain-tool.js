@@ -1,11 +1,14 @@
+import { messageOf } from './common.js'
 import {
   deleteDraft,
   listWorkflows,
   saveDraft,
   saveWorkflow,
 } from './storage.js'
+import { workflowDefinition } from './workflow.js'
 import { sessionProject } from './catalog.js'
 import {
+  answerSelection,
   describeWorkflow,
   isSubagentAgent,
   runWorkflow,
@@ -14,46 +17,12 @@ import {
   buildWorkflowResultText,
   lastHumanTaskText,
 } from './prompt.js'
-import { publishUiEvent } from './ui-events.js'
+import { previewWorkflow } from './ui-events.js'
 
 export const WORKFLOW_MANAGE_TOOL = 'workflow_manage'
 export const APPROVAL_QUESTION_ID = 'captain-workflow-approval'
 export const USE_REVISED_LABEL = '使用修改后的版本'
 export const KEEP_DRAFT_LABEL = '保留草稿，暂不使用'
-
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function serializableWorkflow(workflow) {
-  return {
-    version: 1,
-    id: workflow.id,
-    name: workflow.name,
-    description: workflow.description ?? '',
-    nodes: workflow.nodes.map(node => ({
-      id: node.id,
-      name: node.name,
-      role: node.role,
-      instruction: node.instruction,
-      provider: node.provider,
-      model: node.model,
-      reasoningEffort: node.reasoningEffort || null,
-      position: { x: node.position.x, y: node.position.y },
-    })),
-    edges: workflow.edges.map(edge => ({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      sourcePort: edge.sourcePort === 'bottom' ? 'bottom' : 'right',
-    })),
-    viewport: {
-      x: workflow.viewport?.x ?? 0,
-      y: workflow.viewport?.y ?? 0,
-      zoom: workflow.viewport?.zoom ?? 1,
-    },
-  }
-}
 
 function summarizeList(workflows) {
   if (workflows.length === 0) return '当前项目还没有 workflow。'
@@ -61,13 +30,6 @@ function summarizeList(workflows) {
     const status = workflow.valid === false ? `无效：${(workflow.errors ?? []).join('；')}` : describeWorkflow(workflow)
     return `${index + 1}. ${workflow.name}（id=${workflow.id}）— ${status}`
   }).join('\n')
-}
-
-function selectedLabel(answer, id) {
-  const item = answer?.answers?.find(entry => entry.id === id)
-  if (!item) return null
-  const selected = Array.isArray(item.selected) ? item.selected : []
-  return selected[0] ?? item.custom ?? null
 }
 
 /**
@@ -98,7 +60,7 @@ export async function executeWorkflowManage(ctx, args, exec) {
     return {
       ok: true,
       workflowId,
-      text: JSON.stringify(serializableWorkflow(workflow), null, 2),
+      text: JSON.stringify(workflowDefinition(workflow), null, 2),
     }
   }
 
@@ -162,7 +124,7 @@ export async function executeWorkflowManage(ctx, args, exec) {
     }
   }
 
-  if (selectedLabel(answer, APPROVAL_QUESTION_ID) !== USE_REVISED_LABEL) {
+  if (answerSelection(answer, APPROVAL_QUESTION_ID) !== USE_REVISED_LABEL) {
     return {
       ok: true,
       workflowId: draft.id,
@@ -177,12 +139,7 @@ export async function executeWorkflowManage(ctx, args, exec) {
   const promoted = await saveWorkflow(project, promotedInput)
   if (!promoted.ok) throw new Error(`采用修改后的 workflow 失败：${promoted.errors.join('；')}`)
   await deleteDraft(project, draft.id, savedDraft.revision).catch(() => {})
-  publishUiEvent('preview-workflow', {
-    sessionId: agent.id ?? agent.session?.id,
-    project,
-    workflowId: promoted.workflow.id,
-    workflowName: promoted.workflow.name,
-  })
+  previewWorkflow(agent, project, promoted.workflow)
 
   if (!taskText) {
     return {

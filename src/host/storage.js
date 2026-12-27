@@ -2,38 +2,16 @@ import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { mapLimit, messageOf } from './common.js'
+import { WORKFLOW_VERSION, normalizeWorkflow, serializeWorkflow, validateWorkflow, workflowId } from './workflow.js'
 
-export const WORKFLOW_VERSION = 1
+export { DEFAULT_ROLE, WORKFLOW_ROLES, WORKFLOW_VERSION, normalizeWorkflow, serializeWorkflow, validateWorkflow } from './workflow.js'
+
 export const WORKFLOW_DIR_PARTS = ['.dsh', 'workflows']
 export const MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
-export const WORKFLOW_ROLES = ['captain', 'leader', 'worker']
-export const DEFAULT_ROLE = 'worker'
 
 const FILE_NAME_RE = /^[A-Za-z0-9._-]+\.json$/
 const SAFE_ID_RE = /[^A-Za-z0-9._-]+/g
-
-function isObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function text(value) {
-  return typeof value === 'string' ? value : ''
-}
-
-function isoOrNull(value) {
-  if (typeof value !== 'string' && typeof value !== 'number') return null
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? null : date.toISOString()
-}
-
-function finiteOrNull(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value === 'string' && value.trim() !== '') {
-    const number = Number(value)
-    return Number.isFinite(number) ? number : null
-  }
-  return null
-}
 
 export function workflowsDir(projectPath) {
   return path.join(path.resolve(projectPath), ...WORKFLOW_DIR_PARTS)
@@ -55,288 +33,6 @@ function workflowFileName(id) {
   return `wf-${digest}.json`
 }
 
-function normalizeNode(raw, index, errors) {
-  if (!isObject(raw)) {
-    errors.push(`第 ${index + 1} 个节点不是对象`)
-    return {
-      id: '',
-      name: '',
-      role: '',
-      instruction: '',
-      provider: '',
-      model: '',
-      reasoningEffort: null,
-      position: { x: 0, y: 0 },
-    }
-  }
-  const rawPosition = raw.position
-  const x = isObject(rawPosition) ? finiteOrNull(rawPosition.x) : null
-  const y = isObject(rawPosition) ? finiteOrNull(rawPosition.y) : null
-  if (x === null || y === null) errors.push(`第 ${index + 1} 个节点缺少有效坐标`)
-  let role = ''
-  if (raw.role !== undefined && raw.role !== null && raw.role !== '') {
-    if (typeof raw.role !== 'string' || !WORKFLOW_ROLES.includes(raw.role)) {
-      errors.push(`第 ${index + 1} 个节点的角色无效：${String(raw.role)}`)
-    } else {
-      role = raw.role
-    }
-  }
-  return {
-    id: text(raw.id),
-    name: text(raw.name),
-    role,
-    instruction: typeof raw.instruction === 'string' ? raw.instruction : '',
-    provider: text(raw.provider),
-    model: text(raw.model),
-    reasoningEffort: text(raw.reasoningEffort) || null,
-    position: { x: x ?? 0, y: y ?? 0 },
-  }
-}
-
-function normalizeEdge(raw, index, errors) {
-  if (!isObject(raw)) {
-    errors.push(`第 ${index + 1} 条连线不是对象`)
-    return { id: '', source: '', target: '' }
-  }
-  const source = text(raw.source)
-  const target = text(raw.target)
-  return {
-    id: text(raw.id) || `edge-${index}-${source}-${target}`,
-    source,
-    target,
-    sourcePort: raw.sourcePort === 'bottom' ? 'bottom' : 'right',
-  }
-}
-
-/**
- * Version-1 workflows had no roles. Keep them usable by treating the first
- * root as the captain, any other non-sink node as a leader, and the rest as
- * workers. Workflows that already name any role default the remaining nodes
- * to workers and are validated strictly.
- */
-function applyRoles(nodes, edges) {
-  if (nodes.length === 0) return
-  const explicit = nodes.some(node => WORKFLOW_ROLES.includes(node.role))
-  if (explicit) {
-    for (const node of nodes) {
-      if (!WORKFLOW_ROLES.includes(node.role)) node.role = DEFAULT_ROLE
-    }
-    return
-  }
-  const outdegree = new Map(nodes.map(node => [node.id, 0]))
-  const indegree = new Map(nodes.map(node => [node.id, 0]))
-  for (const edge of edges) {
-    if (!outdegree.has(edge.source) || !indegree.has(edge.target) || edge.source === edge.target) continue
-    outdegree.set(edge.source, outdegree.get(edge.source) + 1)
-    indegree.set(edge.target, indegree.get(edge.target) + 1)
-  }
-  const captain = nodes.find(node => indegree.get(node.id) === 0) || nodes[0]
-  for (const node of nodes) {
-    if (node === captain) node.role = 'captain'
-    else node.role = outdegree.get(node.id) > 0 ? 'leader' : 'worker'
-  }
-}
-
-/**
- * Convert untrusted JSON into the workflow shape while collecting structural
- * problems separately. Field-level completeness and DAG checks happen in
- * validateWorkflow so callers can report every problem at once.
- */
-export function normalizeWorkflow(raw, options = {}) {
-  const errors = []
-  const fileName = typeof options.fileName === 'string' ? options.fileName : null
-  const fileBase = fileName ? fileName.replace(/\.json$/i, '') : ''
-  const source = isObject(raw) ? raw : {}
-  if (!isObject(raw)) errors.push('工作流文件内容不是 JSON 对象')
-
-  if (source.version !== undefined && source.version !== WORKFLOW_VERSION) {
-    errors.push(`不支持的 workflow 版本：${String(source.version)}`)
-  }
-  if (source.id !== undefined && typeof source.id !== 'string') errors.push('workflow id 必须是字符串')
-  if (source.name !== undefined && typeof source.name !== 'string') errors.push('workflow name 必须是字符串')
-
-  let id = text(source.id)
-  if (!id) id = fileBase || `wf-${randomUUID().slice(0, 8)}`
-
-  if (source.nodes !== undefined && !Array.isArray(source.nodes)) errors.push('nodes 必须是数组')
-  if (source.edges !== undefined && !Array.isArray(source.edges)) errors.push('edges 必须是数组')
-  const rawNodes = Array.isArray(source.nodes) ? source.nodes : []
-  const rawEdges = Array.isArray(source.edges) ? source.edges : []
-
-  const nodes = rawNodes.map((node, index) => normalizeNode(node, index, errors))
-  const edges = rawEdges.map((edge, index) => normalizeEdge(edge, index, errors))
-  applyRoles(nodes, edges)
-
-  let viewport = { x: 0, y: 0, zoom: 1 }
-  if (source.viewport !== undefined) {
-    const rawViewport = isObject(source.viewport) ? source.viewport : null
-    const x = rawViewport ? finiteOrNull(rawViewport.x) : null
-    const y = rawViewport ? finiteOrNull(rawViewport.y) : null
-    const zoom = rawViewport ? finiteOrNull(rawViewport.zoom) : null
-    if (x === null || y === null || zoom === null || zoom <= 0) {
-      errors.push('viewport 无效')
-    } else {
-      viewport = { x, y, zoom }
-    }
-  }
-
-  return {
-    workflow: {
-      version: WORKFLOW_VERSION,
-      id,
-      name: text(source.name),
-      description: text(source.description),
-      nodes,
-      edges,
-      viewport,
-      createdAt: isoOrNull(source.createdAt),
-      updatedAt: isoOrNull(source.updatedAt),
-    },
-    errors,
-  }
-}
-
-/**
- * Validate field completeness and the acyclicity of the workflow graph.
- * @param {object} workflow - normalized workflow.
- * @param {string[]} [preErrors] - structural errors from normalizeWorkflow.
- * @param {{requireAtLeastOneNode?: boolean}} [options]
- */
-export function validateWorkflow(workflow, preErrors = [], options = {}) {
-  const errors = [...preErrors]
-  if (!workflow.name.trim()) errors.push('工作流名称不能为空')
-  if (options.requireAtLeastOneNode && workflow.nodes.length === 0) {
-    errors.push('工作流至少需要一个 Agent 节点')
-  }
-
-  const nodeIds = new Set()
-  const nodeById = new Map()
-  let captainCount = 0
-  for (let index = 0; index < workflow.nodes.length; index += 1) {
-    const node = workflow.nodes[index]
-    const label = node.name.trim() || node.id || `第 ${index + 1} 个节点`
-    if (!node.id) errors.push(`节点「${label}」缺少 ID`)
-    else if (nodeIds.has(node.id)) errors.push(`节点 ID 重复：${node.id}`)
-    else nodeIds.add(node.id)
-    if (node.id && !nodeById.has(node.id)) nodeById.set(node.id, node)
-    if (!node.name.trim()) errors.push(`节点「${label}」缺少名称`)
-    if (!node.instruction.trim()) errors.push(`节点「${label}」缺少指令`)
-    if (!node.provider?.trim()) errors.push(`节点「${label}」缺少模型供应商`)
-    if (!node.model?.trim()) errors.push(`节点「${label}」缺少模型`)
-    if (!WORKFLOW_ROLES.includes(node.role)) errors.push(`节点「${label}」缺少有效角色`)
-    if (node.role === 'captain') captainCount += 1
-  }
-  if (workflow.nodes.length > 0) {
-    if (captainCount === 0) errors.push('工作流需要一个队长节点')
-    if (captainCount > 1) errors.push('一个工作流只能有一个队长节点')
-  }
-
-  const seenEdges = new Set()
-  const edgeIds = new Set()
-  const adjacency = new Map([...nodeIds].map(id => [id, []]))
-  const indegree = new Map([...nodeIds].map(id => [id, 0]))
-  for (let index = 0; index < workflow.edges.length; index += 1) {
-    const edge = workflow.edges[index]
-    if (edge.id && edgeIds.has(edge.id)) errors.push(`连线 ID 重复：${edge.id}`)
-    edgeIds.add(edge.id)
-    const label = edge.id || `第 ${index + 1} 条连线`
-    if (!edge.source || !edge.target) {
-      errors.push(`连线「${label}」缺少起点或终点`)
-      continue
-    }
-    if (!nodeIds.has(edge.source)) errors.push(`连线「${label}」的起点节点不存在`)
-    if (!nodeIds.has(edge.target)) errors.push(`连线「${label}」的终点节点不存在`)
-    if (edge.source === edge.target) errors.push('不能把 Agent 连接到自身')
-    const key = `${edge.source}\u0000${edge.target}`
-    if (seenEdges.has(key)) errors.push('同一对节点之间不能重复连线')
-    seenEdges.add(key)
-    const sourceNode = nodeById.get(edge.source)
-    const targetNode = nodeById.get(edge.target)
-    if (sourceNode && targetNode) {
-      if (targetNode.role === 'captain') {
-        errors.push(`不能把「${sourceNode.name || sourceNode.id}」连到队长「${targetNode.name || targetNode.id}」：队长由当前主 Agent 承担，连线应从队长指向领队或普通 Agent`)
-      } else if (sourceNode.role === 'worker') {
-        errors.push(`普通 Agent「${sourceNode.name || sourceNode.id}」不能作为连线起点，只能向领队或队长负责`)
-      } else if (sourceNode.role === 'leader' && targetNode.role === 'leader') {
-        errors.push(`领队「${sourceNode.name || sourceNode.id}」不能直接连接另一个领队「${targetNode.name || targetNode.id}」，请连接到普通 Agent`)
-      }
-    }
-    if (adjacency.has(edge.source) && adjacency.has(edge.target) && edge.source !== edge.target) {
-      adjacency.get(edge.source).push(edge.target)
-      indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1)
-    }
-  }
-
-  if (captainCount === 1) {
-    const captain = workflow.nodes.find(node => node.role === 'captain')
-    const reached = new Set([captain.id])
-    const reachQueue = [captain.id]
-    while (reachQueue.length > 0) {
-      const id = reachQueue.shift()
-      for (const target of adjacency.get(id) ?? []) {
-        if (!reached.has(target)) {
-          reached.add(target)
-          reachQueue.push(target)
-        }
-      }
-    }
-    for (const node of workflow.nodes) {
-      if (node.role !== 'captain' && node.id && !reached.has(node.id)) {
-        errors.push(`节点「${node.name || node.id}」未连接到队长，无法接受队长指令`)
-      }
-    }
-  }
-
-  const queue = []
-  for (const [id, count] of indegree) if (count === 0) queue.push(id)
-  let visited = 0
-  while (queue.length > 0) {
-    const id = queue.shift()
-    visited += 1
-    for (const target of adjacency.get(id) ?? []) {
-      const next = (indegree.get(target) ?? 0) - 1
-      indegree.set(target, next)
-      if (next === 0) queue.push(target)
-    }
-  }
-  if (visited !== nodeIds.size) errors.push('工作流存在循环依赖，不能有环')
-
-  return { ok: errors.length === 0, errors }
-}
-
-export function serializeWorkflow(workflow) {
-  const stored = {
-    version: WORKFLOW_VERSION,
-    id: workflow.id,
-    name: workflow.name,
-    description: workflow.description ?? '',
-    nodes: workflow.nodes.map(node => ({
-      id: node.id,
-      name: node.name,
-      role: node.role,
-      instruction: node.instruction,
-      provider: node.provider,
-      model: node.model,
-      reasoningEffort: node.reasoningEffort || null,
-      position: { x: node.position.x, y: node.position.y },
-    })),
-    edges: workflow.edges.map(edge => ({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      sourcePort: edge.sourcePort === 'bottom' ? 'bottom' : 'right',
-    })),
-    viewport: {
-      x: workflow.viewport?.x ?? 0,
-      y: workflow.viewport?.y ?? 0,
-      zoom: workflow.viewport?.zoom ?? 1,
-    },
-    createdAt: workflow.createdAt ?? new Date().toISOString(),
-    updatedAt: workflow.updatedAt ?? new Date().toISOString(),
-  }
-  return `${JSON.stringify(stored, null, 2)}\n`
-}
-
 function brokenWorkflow(fileName, message, mtime = null) {
   const base = fileName.replace(/\.json$/i, '')
   const stamp = mtime instanceof Date && !Number.isNaN(mtime.getTime()) ? mtime.toISOString() : null
@@ -356,7 +52,11 @@ function brokenWorkflow(fileName, message, mtime = null) {
   }
 }
 
-export async function listWorkflows(projectPath) {
+export function listWorkflows(projectPath) {
+  return readWorkflows(projectPath, { identitiesOnly: false })
+}
+
+async function readWorkflows(projectPath, { identitiesOnly }) {
   const project = path.resolve(projectPath)
   const dir = workflowsDir(project)
   let entries
@@ -373,32 +73,32 @@ export async function listWorkflows(projectPath) {
     .filter(entry => entry.isFile() && FILE_NAME_RE.test(entry.name))
     .map(entry => entry.name)
     .sort((left, right) => left.localeCompare(right))
-  const workflows = []
-  for (const fileName of files) {
+  const workflows = await mapLimit(files, 4, async fileName => {
     const filePath = path.join(dir, fileName)
     let stat
     try {
       stat = await fs.stat(filePath)
       if (stat.size > MAX_WORKFLOW_BYTES) {
-        workflows.push(brokenWorkflow(fileName, `文件超过 ${MAX_WORKFLOW_BYTES / 1024 / 1024} MB 限制`, stat.mtime))
-        continue
+        return brokenWorkflow(fileName, `文件超过 ${MAX_WORKFLOW_BYTES / 1024 / 1024} MB 限制`, stat.mtime)
       }
       const raw = JSON.parse(await fs.readFile(filePath, 'utf8'))
+      // Autosave checks ID ownership without rebuilding every other graph in the project.
+      if (identitiesOnly) return { id: workflowId(raw, fileName), fileName }
       const normalized = normalizeWorkflow(raw, { fileName })
       const validation = validateWorkflow(normalized.workflow, normalized.errors)
-      workflows.push({
+      return {
         ...normalized.workflow,
         fileName,
         valid: validation.ok,
         errors: validation.errors,
-      })
+      }
     } catch (error) {
       const message = error instanceof SyntaxError
         ? `JSON 解析失败：${error.message}`
-        : `读取失败：${error instanceof Error ? error.message : String(error)}`
-      workflows.push(brokenWorkflow(fileName, message, stat?.mtime))
+        : `读取失败：${messageOf(error)}`
+      return brokenWorkflow(fileName, message, stat?.mtime)
     }
-  }
+  })
   return { ok: true, project, dir, workflows }
 }
 
@@ -439,6 +139,18 @@ async function writeDocument(filePath, workflow, { createOnly = false, signal } 
   }
 }
 
+function prepareSave(input, fileName) {
+  const normalized = normalizeWorkflow(input, { fileName })
+  const workflow = normalized.workflow
+  const validation = validateWorkflow(workflow, normalized.errors)
+  if (!validation.ok) return { ok: false, errors: validation.errors }
+
+  const now = new Date().toISOString()
+  if (!workflow.createdAt) workflow.createdAt = now
+  workflow.updatedAt = now
+  return { ok: true, workflow }
+}
+
 export async function saveWorkflow(projectPath, input, { createOnly = false, signal } = {}) {
   signal?.throwIfAborted()
   const project = path.resolve(projectPath)
@@ -458,18 +170,13 @@ export async function saveWorkflow(projectPath, input, { createOnly = false, sig
     requestedFileName = input.fileName
   }
 
-  const normalized = normalizeWorkflow(input, { fileName: requestedFileName })
-  const workflow = normalized.workflow
-  const validation = validateWorkflow(workflow, normalized.errors)
-  if (!validation.ok) return { ok: false, errors: validation.errors }
-
-  const now = new Date().toISOString()
-  if (!workflow.createdAt) workflow.createdAt = now
-  workflow.updatedAt = now
+  const prepared = prepareSave(input, requestedFileName)
+  if (!prepared.ok) return prepared
+  const { workflow } = prepared
   const dir = workflowsDir(project)
   signal?.throwIfAborted()
   await fs.mkdir(dir, { recursive: true })
-  const existing = await listWorkflows(project)
+  const existing = await readWorkflows(project, { identitiesOnly: true })
   signal?.throwIfAborted()
   const legacy = `${safeFileBase(workflow.id)}.json`
   const ownsLegacy = existing.workflows.some(item => item.id === workflow.id && item.fileName === legacy)
@@ -501,7 +208,7 @@ export async function saveWorkflow(projectPath, input, { createOnly = false, sig
   }
   try {
     const current = JSON.parse(await fs.readFile(target, 'utf8'))
-    if (normalizeWorkflow(current, { fileName }).workflow.id !== workflow.id) {
+    if (workflowId(current, fileName) !== workflow.id) {
       return { ok: false, errors: ['目标文件名已被另一个工作流占用'] }
     }
   } catch (error) {
@@ -597,13 +304,9 @@ async function latestDraftPath(dir, id) {
 
 async function saveDraftDocument(projectPath, input, forApproval) {
   const project = path.resolve(projectPath)
-  const normalized = normalizeWorkflow(input)
-  const workflow = normalized.workflow
-  const validation = validateWorkflow(workflow, normalized.errors)
-  if (!validation.ok) return { ok: false, errors: validation.errors }
-  const now = new Date().toISOString()
-  if (!workflow.createdAt) workflow.createdAt = now
-  workflow.updatedAt = now
+  const prepared = prepareSave(input)
+  if (!prepared.ok) return prepared
+  const { workflow } = prepared
   const dir = draftsDir(project)
   await fs.mkdir(dir, { recursive: true })
   const revision = forApproval ? `${Date.now()}-${randomUUID().replaceAll('-', '')}` : undefined
@@ -645,7 +348,7 @@ export async function loadDraft(projectPath, id) {
     }
   } catch (error) {
     if (error && error.code === 'ENOENT') return { ok: false, missing: true, errors: ['草稿不存在'] }
-    return { ok: false, errors: [error instanceof Error ? error.message : String(error)] }
+    return { ok: false, errors: [messageOf(error)] }
   }
 }
 

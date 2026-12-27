@@ -1,3 +1,4 @@
+import { messageOf } from './common.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { deleteWorkflow, listWorkflows, saveWorkflow } from './storage.js'
@@ -58,10 +59,6 @@ async function assertDirectory(project) {
   if (!stat.isDirectory()) throw Object.assign(new Error('项目路径不是目录'), { status: 400 })
 }
 
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function routeError(error) {
   const status = typeof error?.status === 'number' ? error.status : 500
   return errorResponse(status, messageOf(error))
@@ -94,12 +91,17 @@ async function handleModels(ctx, request) {
   }
 }
 
+async function readProjectBody(request) {
+  const body = await readJsonBody(request)
+  if (!body || typeof body !== 'object') throw Object.assign(new Error('请求体格式错误'), { status: 400 })
+  const project = typeof body.project === 'string' ? body.project.trim() : ''
+  if (!project) throw Object.assign(new Error('缺少项目路径'), { status: 400 })
+  return { body, project }
+}
+
 async function handleSave(request) {
   try {
-    const body = await readJsonBody(request)
-    if (!body || typeof body !== 'object') throw Object.assign(new Error('请求体格式错误'), { status: 400 })
-    const project = typeof body.project === 'string' ? body.project.trim() : ''
-    if (!project) throw Object.assign(new Error('缺少项目路径'), { status: 400 })
+    const { body, project } = await readProjectBody(request)
     const workflow = body.workflow
     if (!workflow || typeof workflow !== 'object') throw Object.assign(new Error('缺少 workflow 数据'), { status: 400 })
     const result = await saveWorkflow(project, workflow)
@@ -111,10 +113,7 @@ async function handleSave(request) {
 
 async function handleDelete(request) {
   try {
-    const body = await readJsonBody(request)
-    if (!body || typeof body !== 'object') throw Object.assign(new Error('请求体格式错误'), { status: 400 })
-    const project = typeof body.project === 'string' ? body.project.trim() : ''
-    if (!project) throw Object.assign(new Error('缺少项目路径'), { status: 400 })
+    const { body, project } = await readProjectBody(request)
     const result = await deleteWorkflow(project, {
       id: typeof body.id === 'string' ? body.id : undefined,
       fileName: typeof body.fileName === 'string' ? body.fileName : undefined,
@@ -155,49 +154,22 @@ async function handleUiAck(request) {
  */
 export function apply(ctx) {
   ctx.inject(['connection'], (connectionCtx) => {
-    const register = (route) => connectionCtx.connection.fetch.register(route)
-    register({
-      path: '/api/workflow/project',
-      methods: ['GET'],
-      requestBody: 'buffered',
-      fetch: handleProject,
-    })
-    register({
-      path: '/api/workflow/models',
-      methods: ['GET'],
-      requestBody: 'buffered',
-      fetch: (request) => handleModels(ctx, request),
-    })
-    register({
-      path: '/api/workflow/save',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: handleSave,
-    })
-    register({
-      path: '/api/workflow/delete',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: handleDelete,
-    })
-    register({
-      path: '/api/workflow/health',
-      methods: ['GET'],
-      requestBody: 'buffered',
-      fetch: () => jsonResponse({ ok: true, name }),
-    })
-    register({
-      path: '/api/workflow/ui/events',
-      methods: ['GET'],
-      requestBody: 'buffered',
-      fetch: handleUiEvents,
-    })
-    register({
-      path: '/api/workflow/ui/ack',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: handleUiAck,
-    })
+    function register(method, endpoint, fetch) {
+      connectionCtx.connection.fetch.register({
+        path: '/api/workflow/' + endpoint,
+        methods: [method],
+        requestBody: 'buffered',
+        fetch,
+      })
+    }
+
+    register('GET', 'project', handleProject)
+    register('GET', 'models', request => handleModels(ctx, request))
+    register('POST', 'save', handleSave)
+    register('POST', 'delete', handleDelete)
+    register('GET', 'health', () => jsonResponse({ ok: true, name }))
+    register('GET', 'ui/events', handleUiEvents)
+    register('POST', 'ui/ack', handleUiAck)
   })
 
   ctx.inject(['subagents', 'userQuestions'], (runtimeCtx) => {

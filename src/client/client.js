@@ -90,6 +90,7 @@ window.__ModuleLoader__.load({
       noWorkflow: '还没有工作流',
       noWorkflowHint: '点击“新建工作流”，或直接在画布右上角创建 Agent。',
       resetView: '重置视图',
+      arrange: '一键整理',
       fixUnsavedFirst: '请先修正未保存的问题',
       loading: '加载中…',
       workflowListEmpty: '这个项目还没有 workflow',
@@ -175,6 +176,7 @@ window.__ModuleLoader__.load({
       noWorkflow: 'No workflows yet',
       noWorkflowHint: 'Create a workflow, or create an Agent from the top-right of the canvas.',
       resetView: 'Reset view',
+      arrange: 'Auto arrange',
       fixUnsavedFirst: 'Fix the unsaved problems first',
       loading: 'Loading…',
       workflowListEmpty: 'This project has no workflows yet',
@@ -400,16 +402,14 @@ window.__ModuleLoader__.load({
       if (!String(workflow.name || '').trim()) errors.push('工作流名称不能为空')
       const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : []
       const edges = Array.isArray(workflow.edges) ? workflow.edges : []
-      const ids = new Set()
       const nodeById = new Map()
       let captainCount = 0
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index]
         const label = String(node.name || node.id || `第 ${index + 1} 个节点`).trim()
         if (!node.id) errors.push(`节点「${label}」缺少 ID`)
-        else if (ids.has(node.id)) errors.push(`节点 ID 重复：${node.id}`)
-        else ids.add(node.id)
-        if (node.id && !nodeById.has(node.id)) nodeById.set(node.id, node)
+        else if (nodeById.has(node.id)) errors.push(`节点 ID 重复：${node.id}`)
+        else nodeById.set(node.id, node)
         if (!String(node.name || '').trim()) errors.push(`节点「${label}」缺少名称`)
         if (!String(node.instruction || '').trim()) errors.push(`节点「${label}」缺少指令`)
         if (!node.provider?.trim()) errors.push(`节点「${label}」缺少模型供应商`)
@@ -426,8 +426,8 @@ window.__ModuleLoader__.load({
       }
       const seenEdges = new Set()
       const edgeIds = new Set()
-      const adjacency = new Map([...ids].map(id => [id, []]))
-      const indegree = new Map([...ids].map(id => [id, 0]))
+      const adjacency = new Map([...nodeById.keys()].map(id => [id, []]))
+      const indegree = new Map([...nodeById.keys()].map(id => [id, 0]))
       for (let index = 0; index < edges.length; index += 1) {
         const edge = edges[index]
         if (edge.id && edgeIds.has(edge.id)) errors.push(`连线 ID 重复：${edge.id}`)
@@ -437,8 +437,8 @@ window.__ModuleLoader__.load({
           errors.push(`连线「${label}」缺少起点或终点`)
           continue
         }
-        if (!ids.has(edge.source)) errors.push(`连线「${label}」的起点节点不存在`)
-        if (!ids.has(edge.target)) errors.push(`连线「${label}」的终点节点不存在`)
+        if (!nodeById.has(edge.source)) errors.push(`连线「${label}」的起点节点不存在`)
+        if (!nodeById.has(edge.target)) errors.push(`连线「${label}」的终点节点不存在`)
         if (edge.source === edge.target) errors.push('不能把 Agent 连接到自身')
         const key = `${edge.source}\u0000${edge.target}`
         if (seenEdges.has(key)) errors.push('同一对节点之间不能重复连线')
@@ -463,8 +463,7 @@ window.__ModuleLoader__.load({
         const captain = nodes.find(node => node.role === 'captain')
         const reached = new Set([captain.id])
         const reachQueue = [captain.id]
-        while (reachQueue.length > 0) {
-          const id = reachQueue.shift()
+        for (const id of reachQueue) {
           for (const target of adjacency.get(id) || []) {
             if (!reached.has(target)) {
               reached.add(target)
@@ -480,31 +479,27 @@ window.__ModuleLoader__.load({
       }
       const queue = []
       for (const [id, count] of indegree) if (count === 0) queue.push(id)
-      let visited = 0
-      while (queue.length > 0) {
-        const id = queue.shift()
-        visited += 1
+      for (const id of queue) {
         for (const target of adjacency.get(id) || []) {
           const next = (indegree.get(target) || 0) - 1
           indegree.set(target, next)
           if (next === 0) queue.push(target)
         }
       }
-      if (visited !== ids.size) errors.push('工作流存在循环依赖，不能有环')
+      if (queue.length !== nodeById.size) errors.push('工作流存在循环依赖，不能有环')
       return { ok: errors.length === 0, errors }
     }
 
     function wouldCreateCycle(workflow, sourceId, targetId) {
-      const seen = new Set()
-      const stack = [targetId]
-      while (stack.length > 0) {
-        const id = stack.pop()
+      const outgoing = new Map()
+      for (const { source, target } of workflow.edges) {
+        if (!outgoing.has(source)) outgoing.set(source, [])
+        outgoing.get(source).push(target)
+      }
+      const seen = new Set([targetId])
+      for (const id of seen) {
         if (id === sourceId) return true
-        if (seen.has(id)) continue
-        seen.add(id)
-        for (const edge of workflow.edges || []) {
-          if (edge.source === id) stack.push(edge.target)
-        }
+        for (const child of outgoing.get(id) ?? []) seen.add(child)
       }
       return false
     }
@@ -600,10 +595,90 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    function ArrangeIcon({ size = 15 }) {
+      return h(Svg, { size }, h('path', {
+        d: 'M9 3h6v5H9zM2 16h7v5H2zM15 16h7v5h-7zM12 8v4M5.5 16v-4h13v4',
+      }))
+    }
+
     function FitIcon({ size = 15 }) {
       return h(Svg, { size }, [
         h('path', { key: 'a', d: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5' }),
       ])
+    }
+
+    function arrangeNodes(nodes, edges) {
+      const gapX = 84
+      const gapY = 64
+      const byId = new Map(nodes.map(node => [node.id, node]))
+      const outgoing = new Map(nodes.map(node => [node, []]))
+      for (const edge of edges) {
+        const parent = byId.get(edge.source)
+        const child = byId.get(edge.target)
+        if (!parent || !child) continue
+        if (parent.role === 'captain' && (child.role === 'leader' || child.role === 'worker')
+          || parent.role === 'leader' && child.role === 'worker') {
+          outgoing.get(parent).push({ child, port: edge.sourcePort })
+        }
+      }
+
+      // Match the runner: the first connected leader owns a shared worker.
+      const leaders = nodes.filter(node => node.role === 'leader')
+      const captains = nodes.filter(node => node.role === 'captain')
+      const owner = new Map()
+      for (const parent of [...leaders, ...captains]) {
+        for (const link of outgoing.get(parent)) {
+          if (!owner.has(link.child)) owner.set(link.child, link)
+        }
+      }
+
+      // Measure each subtree before placing it, keeping separate lanes for both ports.
+      function measure(node) {
+        const right = []
+        const bottom = []
+        let rightHeight = 0
+        let rightWidth = 0
+        let bottomWidth = 0
+        let bottomHeight = 0
+        for (const link of outgoing.get(node)) {
+          if (owner.get(link.child) !== link) continue
+          const branch = measure(link.child)
+          if (link.port === 'bottom') {
+            if (bottom.length) bottomWidth += gapX
+            bottom.push({ branch, offset: bottomWidth })
+            bottomWidth += branch.width
+            bottomHeight = Math.max(bottomHeight, branch.height)
+          } else {
+            if (right.length) rightHeight += gapY
+            right.push({ branch, offset: rightHeight })
+            rightHeight += branch.height
+            rightWidth = Math.max(rightWidth, branch.width)
+          }
+        }
+        const x = Math.max(0, (bottomWidth - NODE_W) / 2)
+        const y = Math.max(0, (rightHeight - NODE_H) / 2)
+        const rightX = x + NODE_W + gapX
+        const bottomY = Math.max(NODE_H, rightHeight) + gapY
+        return {
+          width: Math.max(bottomWidth, right.length ? rightX + rightWidth : NODE_W),
+          height: bottom.length ? bottomY + bottomHeight : Math.max(NODE_H, rightHeight),
+          place(left, top) {
+            positions.set(node, { x: left + x, y: top + y })
+            for (const { branch, offset } of right) branch.place(left + rightX, top + offset)
+            for (const { branch, offset } of bottom) branch.place(left + offset, top + bottomY)
+          },
+        }
+      }
+
+      const positions = new Map()
+      let top = 0
+      for (const node of [...captains, ...leaders, ...nodes]) {
+        if (owner.has(node) || positions.has(node)) continue
+        const tree = measure(node)
+        tree.place(0, top)
+        top += tree.height + gapY
+      }
+      return nodes.map(node => ({ ...node, position: positions.get(node) }))
     }
 
     function edgeGeometry(source, target, sourcePort = 'right') {
@@ -707,6 +782,7 @@ window.__ModuleLoader__.load({
 
     function WorkflowGraph({
       workflow,
+      nodeMap: suppliedNodeMap,
       viewport,
       viewBox,
       idPrefix,
@@ -724,7 +800,7 @@ window.__ModuleLoader__.load({
     }) {
       const nodes = workflow?.nodes || []
       const edges = workflow?.edges || []
-      const nodeMap = new Map(nodes.map(node => [node.id, node]))
+      const nodeMap = suppliedNodeMap ?? new Map(nodes.map(node => [node.id, node]))
       const patternId = `${idPrefix}-grid`
       const edgeElements = []
       for (const edge of edges) {
@@ -876,123 +952,20 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    function WorkflowPage(props) {
-      const t = typeof props.t === 'function' ? props.t : (key) => key
-      const tRef = useRef(t)
-      tRef.current = t
-
-      const storeRef = useRef(null)
-      if (!storeRef.current) {
-        storeRef.current = {
-          projectPath: null,
-          projectTouched: false,
-          projectRevision: 0,
-          loadRevision: 0,
-          workflows: [],
-          selectedId: null,
-          selectedNodeId: null,
-          selectedEdgeId: null,
-          models: { providers: [], defaultSelection: null, loading: true, error: null, errors: [], warnings: [] },
-          loadingProject: false,
-          projectError: null,
-          saveStatus: { status: 'idle', message: '' },
-          contextMenu: null,
-          pendingLink: null,
-          toast: null,
-          confirmDeleteId: null,
-          projects: [],
-          sessionById: {},
-          sessionIds: [],
-        }
-      }
-      const s = storeRef.current
-      const [, setTick] = useState(0)
-      const bump = useCallback(() => setTick(value => value + 1), [])
-
-      const workspaceItems = typeof props.useWorkspaces === 'function'
-        ? props.useWorkspaces(state => state.items)
-        : []
-      const sessionById = typeof props.useSessions === 'function'
-        ? props.useSessions(state => state.byId)
-        : {}
-      const sessionIds = typeof props.useSessions === 'function'
-        ? props.useSessions(state => state.ids)
-        : []
-
-      const projects = useMemo(() => {
-        const map = new Map()
-        for (const workspace of workspaceItems || []) {
-          if (!workspace || !workspace.path) continue
-          map.set(workspace.path, {
-            path: workspace.path,
-            title: workspace.title || basename(workspace.path),
-            updatedAt: workspace.updatedAt || '',
-          })
-        }
-        for (const id of sessionIds || []) {
-          const session = sessionById?.[id]
-          if (!session || session.origin === 'subagent' || !session.cwd) continue
-          if (!map.has(session.cwd)) {
-            map.set(session.cwd, {
-              path: session.cwd,
-              title: basename(session.cwd),
-              updatedAt: new Date(session.updatedAt || 0).toISOString(),
-            })
-          }
-        }
-        return [...map.values()].sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
-      }, [workspaceItems, sessionById, sessionIds])
-
-      s.projects = projects
-      s.sessionById = sessionById || {}
-      s.sessionIds = sessionIds || []
-      const projectsSignature = projects.map(project => project.path).join('|')
-      const sessionsSignature = (sessionIds || [])
-        .map(id => `${id}:${sessionById?.[id]?.updatedAt || 0}:${sessionById?.[id]?.cwd || ''}`)
-        .join('|')
-
-      const canvasRef = useRef(null)
-      const wheelCleanupRef = useRef(null)
-      const instructionRef = useRef(null)
-      const dragRef = useRef(null)
+    function useWorkflowEdits(storeRef, tRef, bump) {
       const saveTimersRef = useRef(new Map())
       const saveInFlightRef = useRef(new Map())
       const dirtyIdsRef = useRef(new Set())
-      const toastTimerRef = useRef(null)
 
-      const currentWorkflow = useCallback(() => {
-        const state = storeRef.current
-        return state.workflows.find(workflow => workflow.id === state.selectedId) || null
-      }, [])
-
-      const showToast = useCallback((message, tone = 'info') => {
-        const state = storeRef.current
-        state.toast = { message, tone }
-        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-        toastTimerRef.current = setTimeout(() => {
-          storeRef.current.toast = null
-          bump()
-        }, 2800)
-        bump()
-      }, [bump])
+      function cancelSaveTimer(id) {
+        clearTimeout(saveTimersRef.current.get(id))
+        saveTimersRef.current.delete(id)
+      }
 
       const clearAllSaveTimers = useCallback(() => {
         for (const timer of saveTimersRef.current.values()) clearTimeout(timer)
         saveTimersRef.current.clear()
       }, [])
-
-      const clientToWorld = useCallback((clientX, clientY) => {
-        const el = canvasRef.current
-        const state = storeRef.current
-        const workflow = currentWorkflow()
-        const viewport = workflow?.viewport || { x: 0, y: 0, zoom: 1 }
-        if (!el) return { x: 0, y: 0 }
-        const rect = el.getBoundingClientRect()
-        return {
-          x: (clientX - rect.left - viewport.x) / viewport.zoom,
-          y: (clientY - rect.top - viewport.y) / viewport.zoom,
-        }
-      }, [currentWorkflow])
 
       const scheduleSave = useCallback((workflowId) => {
         const previous = saveTimersRef.current.get(workflowId)
@@ -1004,12 +977,10 @@ window.__ModuleLoader__.load({
         saveTimersRef.current.set(workflowId, timer)
       }, [])
 
-      const markDirty = useCallback((workflowId) => {
+      const markDirty = useCallback((workflowId, validation) => {
         const state = storeRef.current
         dirtyIdsRef.current.add(workflowId)
-        const workflow = state.workflows.find(item => item.id === workflowId)
-        if (workflow && state.selectedId === workflowId) {
-          const validation = validateWorkflowClient(workflow, tRef.current)
+        if (state.selectedId === workflowId) {
           state.saveStatus = validation.ok
             ? { status: 'dirty', message: '' }
             : { status: 'error', message: validation.errors[0] || tRef.current('unsaved') }
@@ -1091,28 +1062,163 @@ window.__ModuleLoader__.load({
         for (const id of ids) await flushSave(id)
       }
 
-      function updateWorkflow(workflowId, updater) {
+      function updateWorkflow(workflowId, updater, { geometryOnly = false } = {}) {
         const state = storeRef.current
         const index = state.workflows.findIndex(item => item.id === workflowId)
         if (index < 0) return null
-        const next = updater(state.workflows[index])
-        const validation = validateWorkflowClient(next, tRef.current)
+        const current = state.workflows[index]
+        const next = updater(current)
+        // A pan or a finite move preserves a valid graph. Recheck the snapshot before saving.
+        const validation = geometryOnly && current.valid === true
+          ? { ok: true, errors: current.errors ?? [] }
+          : validateWorkflowClient(next, tRef.current)
         next.valid = validation.ok
         next.errors = validation.errors
         const list = state.workflows.slice()
         list[index] = next
         state.workflows = list
-        markDirty(workflowId)
+        markDirty(workflowId, validation)
         bump()
         return next
       }
+
+      useEffect(() => () => {
+        clearAllSaveTimers()
+        for (const id of [...dirtyIdsRef.current]) void flushSave(id)
+      }, [])
+
+      return {
+        updateWorkflow, markDirty, flushSave, flushAllDirty, clearAllSaveTimers, cancelSaveTimer,
+        hasPendingSaves: () => dirtyIdsRef.current.size > 0 || saveInFlightRef.current.size > 0,
+        isDirty: id => dirtyIdsRef.current.has(id),
+        forgetChanges: id => dirtyIdsRef.current.delete(id),
+        pendingSave: id => saveInFlightRef.current.get(id),
+        retrySave(id) {
+          dirtyIdsRef.current.add(id)
+          void flushSave(id)
+        },
+      }
+    }
+
+    function WorkflowPage(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => key
+      const tRef = useRef(t)
+      tRef.current = t
+
+      const storeRef = useRef(null)
+      if (!storeRef.current) {
+        storeRef.current = {
+          projectPath: null,
+          projectTouched: false,
+          projectRevision: 0,
+          loadRevision: 0,
+          workflows: [],
+          selectedId: null,
+          selectedNodeId: null,
+          selectedEdgeId: null,
+          models: { providers: [], defaultSelection: null, loading: true, error: null, errors: [], warnings: [] },
+          loadingProject: false,
+          projectError: null,
+          saveStatus: { status: 'idle', message: '' },
+          contextMenu: null,
+          pendingLink: null,
+          toast: null,
+          confirmDeleteId: null,
+          projects: [],
+          sessionById: {},
+          sessionIds: [],
+        }
+      }
+      const s = storeRef.current
+      const [, setTick] = useState(0)
+      const bump = useCallback(() => setTick(value => value + 1), [])
+
+      const workspaceItems = typeof props.useWorkspaces === 'function'
+        ? props.useWorkspaces(state => state.items)
+        : []
+      const sessionById = typeof props.useSessions === 'function'
+        ? props.useSessions(state => state.byId)
+        : {}
+      const sessionIds = typeof props.useSessions === 'function'
+        ? props.useSessions(state => state.ids)
+        : []
+
+      const projects = useMemo(() => {
+        const map = new Map()
+        for (const workspace of workspaceItems || []) {
+          if (!workspace || !workspace.path) continue
+          map.set(workspace.path, {
+            path: workspace.path,
+            title: workspace.title || basename(workspace.path),
+            updatedAt: workspace.updatedAt || '',
+          })
+        }
+        for (const id of sessionIds || []) {
+          const session = sessionById?.[id]
+          if (!session || session.origin === 'subagent' || !session.cwd) continue
+          if (!map.has(session.cwd)) {
+            map.set(session.cwd, {
+              path: session.cwd,
+              title: basename(session.cwd),
+              updatedAt: new Date(session.updatedAt || 0).toISOString(),
+            })
+          }
+        }
+        return [...map.values()].sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
+      }, [workspaceItems, sessionById, sessionIds])
+
+      s.projects = projects
+      s.sessionById = sessionById || {}
+      s.sessionIds = sessionIds || []
+      const projectsSignature = projects.map(project => project.path).join('|')
+      const sessionsSignature = (sessionIds || [])
+        .map(id => `${id}:${sessionById?.[id]?.updatedAt || 0}:${sessionById?.[id]?.cwd || ''}`)
+        .join('|')
+
+      const canvasRef = useRef(null)
+      const wheelCleanupRef = useRef(null)
+      const instructionRef = useRef(null)
+      const dragRef = useRef(null)
+      const {
+        updateWorkflow, markDirty, flushSave, flushAllDirty, clearAllSaveTimers,
+        cancelSaveTimer, hasPendingSaves, isDirty, forgetChanges, pendingSave, retrySave,
+      } = useWorkflowEdits(storeRef, tRef, bump)
+      const toastTimerRef = useRef(null)
+
+      const currentWorkflow = useCallback(() => {
+        const state = storeRef.current
+        return state.workflows.find(workflow => workflow.id === state.selectedId) || null
+      }, [])
+
+      const showToast = useCallback((message, tone = 'info') => {
+        const state = storeRef.current
+        state.toast = { message, tone }
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        toastTimerRef.current = setTimeout(() => {
+          storeRef.current.toast = null
+          bump()
+        }, 2800)
+        bump()
+      }, [bump])
+
+      const clientToWorld = useCallback((clientX, clientY) => {
+        const el = canvasRef.current
+        const workflow = currentWorkflow()
+        const viewport = workflow?.viewport || { x: 0, y: 0, zoom: 1 }
+        if (!el) return { x: 0, y: 0 }
+        const rect = el.getBoundingClientRect()
+        return {
+          x: (clientX - rect.left - viewport.x) / viewport.zoom,
+          y: (clientY - rect.top - viewport.y) / viewport.zoom,
+        }
+      }, [currentWorkflow])
 
       function defaultNodeSelection() {
         const models = storeRef.current.models
         const selected = models.defaultSelection
         if (selected) {
           const provider = models.providers.find(item => item.id === selected.provider)
-          const model = provider?.models.find(item => item.id === selected.model)
+          const model = provider?.models?.find(item => item.id === selected.model)
           if (provider && model) {
             return {
               provider: provider.id,
@@ -1164,9 +1270,7 @@ window.__ModuleLoader__.load({
         state.selectedEdgeId = null
         state.pendingLink = null
         state.contextMenu = null
-        state.saveStatus = { status: 'dirty', message: '' }
-        dirtyIdsRef.current.add(workflow.id)
-        scheduleSave(workflow.id)
+        markDirty(workflow.id, { ok: true })
         bump()
         return workflow
       }
@@ -1265,7 +1369,7 @@ window.__ModuleLoader__.load({
         const workflow = currentWorkflow()
         if (!workflow) return
         const provider = storeRef.current.models.providers.find(item => item.id === providerId)
-        const model = provider?.models.find(item => item.id === modelId)
+        const model = provider?.models?.find(item => item.id === modelId)
         updateWorkflow(workflow.id, current => ({
           ...current,
           nodes: current.nodes.map(node => {
@@ -1395,17 +1499,18 @@ window.__ModuleLoader__.load({
       }
 
       function updateNodePosition(workflowId, nodeId, x, y) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return
         updateWorkflow(workflowId, current => ({
           ...current,
           nodes: current.nodes.map(node => (node.id === nodeId ? { ...node, position: { x, y } } : node)),
-        }))
+        }), { geometryOnly: true })
       }
 
       function updateViewport(workflowId, viewport) {
-        updateWorkflow(workflowId, current => ({ ...current, viewport }))
+        updateWorkflow(workflowId, current => ({ ...current, viewport }), { geometryOnly: true })
       }
 
-      function resetView() {
+      function fitView(arrange = false) {
         const workflow = currentWorkflow()
         const el = canvasRef.current
         if (!workflow || !el) return
@@ -1414,23 +1519,12 @@ window.__ModuleLoader__.load({
           updateViewport(workflow.id, { x: 80, y: 80, zoom: 1 })
           return
         }
-        let minX = Infinity
-        let minY = Infinity
-        let maxX = -Infinity
-        let maxY = -Infinity
-        for (const node of workflow.nodes) {
-          minX = Math.min(minX, node.position.x)
-          minY = Math.min(minY, node.position.y)
-          maxX = Math.max(maxX, node.position.x + NODE_W)
-          maxY = Math.max(maxY, node.position.y + NODE_H)
-        }
-        const width = Math.max(1, maxX - minX)
-        const height = Math.max(1, maxY - minY)
-        const padding = 72
-        const zoom = clamp(Math.min((rect.width - padding * 2) / width, (rect.height - padding * 2) / height), 0.4, 1.2)
-        const x = (rect.width - width * zoom) / 2 - minX * zoom
-        const y = (rect.height - height * zoom) / 2 - minY * zoom
-        updateViewport(workflow.id, { x, y, zoom })
+        if (!rect.width || !rect.height) return
+        const nodes = arrange ? arrangeNodes(workflow.nodes, workflow.edges) : workflow.nodes
+        const bounds = graphBounds(nodes)
+        const panel = el.parentElement?.querySelector('.wf-float')?.getBoundingClientRect()
+        const viewport = fitViewport(bounds, rect, panel)
+        updateWorkflow(workflow.id, current => ({ ...current, nodes, viewport }))
       }
 
       async function loadModels(project) {
@@ -1511,7 +1605,7 @@ window.__ModuleLoader__.load({
         const state = storeRef.current
         if (!project || project === state.projectPath) return
         await flushAllDirty()
-        if (dirtyIdsRef.current.size > 0 || saveInFlightRef.current.size > 0) {
+        if (hasPendingSaves()) {
           showToast(tRef.current('fixUnsavedFirst'), 'error')
           return
         }
@@ -1543,11 +1637,7 @@ window.__ModuleLoader__.load({
         const oldId = state.selectedId
         if (oldId) await flushSave(oldId)
         if (state.projectRevision !== revision || state.selectedId !== oldId) return
-        const timer = saveTimersRef.current.get(oldId)
-        if (timer) {
-          clearTimeout(timer)
-          saveTimersRef.current.delete(oldId)
-        }
+        cancelSaveTimer(oldId)
         state.selectedId = workflowId
         state.selectedNodeId = null
         state.selectedEdgeId = null
@@ -1555,7 +1645,7 @@ window.__ModuleLoader__.load({
         state.contextMenu = null
         const workflow = state.workflows.find(item => item.id === workflowId)
         if (!workflow) state.saveStatus = { status: 'idle', message: '' }
-        else if (dirtyIdsRef.current.has(workflowId)) state.saveStatus = { status: 'dirty', message: '' }
+        else if (isDirty(workflowId)) state.saveStatus = { status: 'dirty', message: '' }
         else if (workflow.valid === false) state.saveStatus = { status: 'error', message: workflow.errors?.[0] || tRef.current('invalidWorkflow') }
         else state.saveStatus = { status: 'saved', message: '' }
         bump()
@@ -1572,18 +1662,13 @@ window.__ModuleLoader__.load({
         if (!workflow || !state.projectPath) return
         const project = state.projectPath
         const revision = state.projectRevision
-        const timer = saveTimersRef.current.get(workflowId)
-        if (timer) {
-          clearTimeout(timer)
-          saveTimersRef.current.delete(workflowId)
-        }
-        if (saveInFlightRef.current.has(workflowId)) {
-          await saveInFlightRef.current.get(workflowId)
-        }
+        cancelSaveTimer(workflowId)
+        const pending = pendingSave(workflowId)
+        if (pending) await pending
         try {
           await apiPost('delete', { project, id: workflow.id, fileName: workflow.fileName || null })
           if (state.projectRevision !== revision) return
-          dirtyIdsRef.current.delete(workflowId)
+          forgetChanges(workflowId)
           const list = state.workflows.filter(item => item.id !== workflowId)
           state.workflows = list
           state.confirmDeleteId = null
@@ -1610,7 +1695,7 @@ window.__ModuleLoader__.load({
         const revision = state.projectRevision
         await flushAllDirty()
         if (state.projectRevision !== revision) return
-        if (dirtyIdsRef.current.size > 0 || saveInFlightRef.current.size > 0) {
+        if (hasPendingSaves()) {
           showToast(tRef.current('fixUnsavedFirst'), 'error')
           return
         }
@@ -1826,7 +1911,7 @@ window.__ModuleLoader__.load({
           const px = event.clientX - rect.left
           const py = event.clientY - rect.top
           const factor = Math.exp(-event.deltaY * 0.0015)
-          const zoom = clamp(viewport.zoom * factor, 0.4, 1.8)
+          const zoom = clamp(viewport.zoom * factor, Math.min(0.4, viewport.zoom), 1.8)
           const worldX = (px - viewport.x) / viewport.zoom
           const worldY = (py - viewport.y) / viewport.zoom
           updateViewport(workflow.id, {
@@ -1955,27 +2040,29 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         return () => {
-          clearAllSaveTimers()
           if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-          for (const id of [...dirtyIdsRef.current]) void flushSave(id)
         }
       }, [])
 
       const selectedWorkflow = currentWorkflow()
-      const selectedNode = selectedWorkflow?.nodes.find(node => node.id === s.selectedNodeId) || null
+      const nodeMap = useMemo(() => new Map(
+        (selectedWorkflow?.nodes || []).map(node => [node.id, node]),
+      ), [selectedWorkflow?.nodes])
+      const selectedNode = nodeMap.get(s.selectedNodeId) || null
       const selectedEdge = selectedWorkflow?.edges.find(edge => edge.id === s.selectedEdgeId) || null
       const viewport = selectedWorkflow?.viewport || { x: 0, y: 0, zoom: 1 }
-      const nodeMap = new Map((selectedWorkflow?.nodes || []).map(node => [node.id, node]))
       const projectOptions = projects.slice()
       if (s.projectPath && !projectOptions.some(project => project.path === s.projectPath)) {
         projectOptions.unshift({ path: s.projectPath, title: basename(s.projectPath), updatedAt: '' })
       }
       const models = s.models
 
+      const modelIndex = useMemo(() => new Map(models.providers.map(provider => [
+        provider.id, new Map((provider.models ?? []).map(model => [model.id, { provider, model }])),
+      ])), [models.providers])
+
       function findModel(providerId, modelId) {
-        const provider = models.providers.find(item => item.id === providerId)
-        const model = provider?.models.find(item => item.id === modelId)
-        return { provider, model }
+        return modelIndex.get(providerId)?.get(modelId) ?? {}
       }
 
       function nodeModelLabel(node) {
@@ -2137,19 +2224,25 @@ window.__ModuleLoader__.load({
               className: 'wf-icon-btn',
               title: t('save'),
               'aria-label': t('save'),
-              onClick: () => {
-                dirtyIdsRef.current.add(selectedWorkflow.id)
-                void flushSave(selectedWorkflow.id)
-              },
+              onClick: () => retrySave(selectedWorkflow.id),
             }, h(RefreshIcon, { size: 14 }))
             : null,
+          h('button', {
+            key: 'arrange',
+            type: 'button',
+            className: 'wf-icon-btn',
+            title: t('arrange'),
+            'aria-label': t('arrange'),
+            disabled: selectedWorkflow.nodes.length === 0,
+            onClick: () => fitView(true),
+          }, h(ArrangeIcon, { size: 16 })),
           h('button', {
             key: 'fit',
             type: 'button',
             className: 'wf-icon-btn',
             title: t('resetView'),
             'aria-label': t('resetView'),
-            onClick: () => resetView(),
+            onClick: () => fitView(),
           }, h(FitIcon, { size: 15 })),
         ])
 
@@ -2199,6 +2292,7 @@ window.__ModuleLoader__.load({
           h(WorkflowGraph, {
             key: 'graph',
             workflow: selectedWorkflow,
+            nodeMap,
             viewport,
             idPrefix: `wf-main-${selectedWorkflow.id}`,
             selectedNodeId: s.selectedNodeId,
@@ -2469,9 +2563,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'wf-root' }, ...rootChildren)
     }
 
-    function graphViewBox(workflow) {
-      const nodes = workflow?.nodes || []
-      if (nodes.length === 0) return { x: 0, y: 0, width: 800, height: 420 }
+    function graphBounds(nodes) {
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
@@ -2482,12 +2574,41 @@ window.__ModuleLoader__.load({
         maxX = Math.max(maxX, node.position.x + NODE_W)
         maxY = Math.max(maxY, node.position.y + NODE_H)
       }
+      return { minX, minY, width: maxX - minX, height: maxY - minY }
+    }
+
+    function fitViewport(bounds, rect, panel) {
+      const padding = 24
+      function fit(width, top) {
+        const zoom = Math.min(
+          Math.max(1, width - padding * 2) / bounds.width,
+          Math.max(1, rect.height - top - padding) / bounds.height,
+          1.2,
+        )
+        return {
+          zoom,
+          x: (width - bounds.width * zoom) / 2 - bounds.minX * zoom,
+          y: top + (rect.height - top - padding - bounds.height * zoom) / 2 - bounds.minY * zoom,
+        }
+      }
+      const toolbarSpace = 72
+      if (!panel) return fit(rect.width, toolbarSpace)
+      // Use the larger unobstructed area beside or below the floating controls.
+      const beside = fit(panel.left - rect.left, toolbarSpace)
+      const below = fit(rect.width, Math.max(toolbarSpace, panel.bottom - rect.top + padding))
+      return beside.zoom >= below.zoom ? beside : below
+    }
+
+    function graphViewBox(workflow) {
+      const nodes = workflow?.nodes || []
+      if (nodes.length === 0) return { x: 0, y: 0, width: 800, height: 420 }
+      const { minX, minY, width, height } = graphBounds(nodes)
       const padding = 56
       return {
         x: minX - padding,
         y: minY - padding,
-        width: Math.max(420, maxX - minX + padding * 2),
-        height: Math.max(280, maxY - minY + padding * 2),
+        width: Math.max(420, width + padding * 2),
+        height: Math.max(280, height + padding * 2),
       }
     }
 

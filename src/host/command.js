@@ -1,3 +1,4 @@
+import { messageOf } from './common.js'
 import { loadRunnableWorkflows, saveWorkflow } from './storage.js'
 import { sessionProject } from './catalog.js'
 import { generateWorkflowDraft } from './generator.js'
@@ -6,21 +7,18 @@ import {
   buildWorkflowQuestion,
   describeWorkflow,
   isSubagentAgent,
+  NO_WORKFLOW_LABEL,
   pickWorkflowFromAnswer,
   runWorkflow,
   submitWorkflowResultToAgent,
 } from './orchestrator.js'
 import { lastHumanTaskText } from './prompt.js'
-import { publishUiEvent } from './ui-events.js'
+import { previewWorkflow } from './ui-events.js'
 
 export const CANCEL_LABEL = '取消'
 export const RUN_GENERATED_LABEL = '使用并执行'
 export const KEEP_DRAFT_LABEL = '保留草稿，暂不执行'
 export const GENERATED_QUESTION_ID = 'workflow-generated-confirm'
-
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error)
-}
 
 function buildExistingQuestion(workflows) {
   const { labels, question } = buildWorkflowQuestion(workflows)
@@ -32,7 +30,7 @@ function buildExistingQuestion(workflows) {
       question: '选择要使用的 workflow：',
       detail: '选中后会立即运行；队长由当前主 Agent 担任并直接向你汇报。',
       options: [
-        ...question.options.filter(option => option.label !== '不使用'),
+        ...question.options.filter(option => option.label !== NO_WORKFLOW_LABEL),
         { label: CANCEL_LABEL, description: '取消本次 /workflow 指令。' },
       ],
     },
@@ -82,18 +80,7 @@ export async function executeWorkflowCommand(ctx, invocation) {
     if (!selected || selected === CANCEL_LABEL) return { kind: 'success', text: '已取消。' }
     const chosen = pickWorkflowFromAnswer(listed.workflows, labels, answer)
     if (!chosen) return { kind: 'error', text: '没有识别到所选的 workflow，请重试。' }
-    let execution
-    try {
-      execution = await runWorkflow(ctx, agent, chosen, { project, taskText, signal })
-    } catch (error) {
-      if (signal?.aborted) throw error
-      return { kind: 'error', text: `运行 workflow「${chosen.name}」失败：${messageOf(error)}` }
-    }
-    submitWorkflowResultToAgent(agent, { workflow: chosen, execution, taskText })
-    return {
-      kind: 'success',
-      text: `已运行 workflow「${chosen.name}」，队长（当前主 Agent）正在汇总并回复。`,
-    }
+    return runSelected(ctx, agent, chosen, { project, taskText, signal }, false)
   }
 
   if (!taskText) {
@@ -124,12 +111,7 @@ export async function executeWorkflowCommand(ctx, invocation) {
     return { kind: 'error', text: `自动生成的 workflow 未通过校验：${saved.errors.join('；')}` }
   }
   const workflow = saved.workflow
-  publishUiEvent('preview-workflow', {
-    sessionId: agent.id ?? agent.session?.id,
-    project,
-    workflowId: workflow.id,
-    workflowName: workflow.name,
-  })
+  previewWorkflow(agent, project, workflow)
 
   const counts = describeWorkflow(workflow)
   let answer = null
@@ -165,18 +147,21 @@ export async function executeWorkflowCommand(ctx, invocation) {
     }
   }
 
+  return runSelected(ctx, agent, workflow, { project, taskText, signal }, true)
+}
+
+async function runSelected(ctx, agent, workflow, options, generated) {
   let execution
   try {
-    execution = await runWorkflow(ctx, agent, workflow, { project, taskText, signal })
+    execution = await runWorkflow(ctx, agent, workflow, options)
   } catch (error) {
-    if (signal?.aborted) throw error
-    return { kind: 'error', text: `workflow 已保留，但运行失败：${messageOf(error)}` }
+    if (options.signal?.aborted) throw error
+    const prefix = generated ? 'workflow 已保留，但运行失败' : '运行 workflow「' + workflow.name + '」失败'
+    return { kind: 'error', text: prefix + '：' + messageOf(error) }
   }
-  submitWorkflowResultToAgent(agent, { workflow, execution, taskText })
-  return {
-    kind: 'success',
-    text: `已使用新 workflow「${workflow.name}」运行，队长（当前主 Agent）正在汇总并回复。`,
-  }
+  submitWorkflowResultToAgent(agent, { workflow, execution, taskText: options.taskText })
+  const action = generated ? '已使用新 workflow「' + workflow.name + '」运行' : '已运行 workflow「' + workflow.name + '」'
+  return { kind: 'success', text: action + '，队长（当前主 Agent）正在汇总并回复。' }
 }
 
 export function registerWorkflowCommand(ctx) {

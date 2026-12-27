@@ -1,6 +1,7 @@
+import { messageOf } from './common.js'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { modelCatalogResponse } from './catalog.js'
+import { modelCatalogResponse, normalizeSelection } from './catalog.js'
 import {
   buildWorkflowAuthoringPrompt,
   recentConversationText,
@@ -8,11 +9,7 @@ import {
 import {
   normalizeWorkflow,
   validateWorkflow,
-} from './storage.js'
-
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error)
-}
+} from './workflow.js'
 
 export function parseGeneratedJson(text) {
   let source = String(text ?? '').trim()
@@ -28,19 +25,6 @@ export function parseGeneratedJson(text) {
     }
     throw new Error('模型输出不是合法 JSON')
   }
-}
-
-function selectionForAgent(agent, catalog) {
-  const candidate = agent?.model?.current?.()
-  if (!candidate || !candidate.provider || !candidate.model) return null
-  const provider = catalog?.providers?.find(item => item.id === candidate.provider)
-  const model = provider?.models?.find(item => item.id === candidate.model)
-  if (!provider || !model) return null
-  let reasoningEffort = candidate.reasoningEffort || null
-  if (reasoningEffort && !(model.reasoningEfforts ?? []).some(effort => effort.id === reasoningEffort)) {
-    reasoningEffort = null
-  }
-  return { provider: provider.id, model: model.id, reasoningEffort }
 }
 
 function unavailableModelErrors(nodes, catalog) {
@@ -87,11 +71,9 @@ export function prepareGeneratedWorkflow(raw, { catalog, defaultSelection, taskT
   if (!Array.isArray(source.nodes)) source.nodes = []
   if (!Array.isArray(source.edges)) source.edges = []
 
-  const leaders = source.nodes.filter(node => node?.role === 'leader')
-  const workers = source.nodes.filter(node => node?.role === 'worker')
   let leaderIndex = 0
   let workerIndex = 0
-  source.nodes = source.nodes.map((node, index) => {
+  source.nodes = source.nodes.map(node => {
     if (!node || typeof node !== 'object') return node
     const next = { ...node }
     if (!next.provider && defaultSelection?.provider) next.provider = defaultSelection.provider
@@ -118,8 +100,8 @@ export function prepareGeneratedWorkflow(raw, { catalog, defaultSelection, taskT
   const normalized = normalizeWorkflow(source)
   const validation = validateWorkflow(normalized.workflow, normalized.errors, { requireAtLeastOneNode: true })
   const errors = [...validation.errors, ...unavailableModelErrors(source.nodes, catalog)]
-  if (!leaders.length) errors.push('自动生成的工作流至少需要一名领队')
-  if (!workers.length) errors.push('自动生成的工作流至少需要一名普通 Agent')
+  if (!source.nodes.some(node => node?.role === 'leader')) errors.push('自动生成的工作流至少需要一名领队')
+  if (!source.nodes.some(node => node?.role === 'worker')) errors.push('自动生成的工作流至少需要一名普通 Agent')
   if (errors.length > 0) return { ok: false, errors }
   return { ok: true, workflow: normalized.workflow }
 }
@@ -167,7 +149,7 @@ export async function generateWorkflowDraft(ctx, agent, { project, taskText, sig
   }
   const catalog = await modelCatalogResponse(ctx, project)
   signal?.throwIfAborted()
-  const selection = selectionForAgent(agent, catalog)
+  const selection = normalizeSelection(agent?.model?.current?.(), catalog.providers)
   if (!selection) throw new Error('当前对话模型不可用或模型目录加载失败，请检查模型设置后重试。')
 
   const conversation = recentConversationText(agent)

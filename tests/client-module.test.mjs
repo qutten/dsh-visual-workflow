@@ -159,6 +159,81 @@ function mountEditor(t) {
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
+function mountArrangement(t, roles, links) {
+  const { state, render, byLabel } = mountEditor(t)
+  const nodes = Object.entries(roles).map(([id, role]) => ({
+    id, role, name: id, instruction: 'Task', provider: 'p', model: 'm', position: { x: 5, y: 5 },
+  }))
+  const edges = links.map(([source, target, sourcePort = 'right'], index) => ({
+    id: String(index), source, target, sourcePort,
+  }))
+  state.workflows = [{ id: 'wf', name: 'Team', nodes, edges }]
+  state.selectedId = 'wf'
+  const graph = render().find(item => item.props.canvasRef)
+  graph.props.canvasRef({
+    getBoundingClientRect: () => ({ width: 900, height: 600, left: 0, top: 0 }),
+    parentElement: { querySelector: () => ({ getBoundingClientRect: () => ({ left: 700, bottom: 220 }) }) },
+    addEventListener() {},
+    removeEventListener() {},
+  })
+  const saves = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { workflow } = JSON.parse(options.body)
+    saves.push(workflow)
+    return Response.json({ workflow })
+  })
+  return { state, byLabel, nodes, edges, saves }
+}
+
+test('arrange respects both ports, groups shared workers once and autosaves a stable layout', async t => {
+  const { state, byLabel, nodes, edges, saves } = mountArrangement(t, {
+    c: 'captain', a: 'leader', b: 'leader', w: 'worker', v: 'worker', d: 'worker',
+  }, [
+    ['c', 'a'], ['c', 'b'], ['c', 'd', 'bottom'], ['b', 'w'], ['a', 'w', 'bottom'], ['a', 'v', 'bottom'],
+  ])
+  byLabel('arrange').onClick()
+  const layout = state.workflows[0]
+  const [c, a, b, w, v, d] = layout.nodes.map(node => node.position)
+  assert.ok(a.x > c.x && b.x > c.x && d.y > c.y)
+  assert.ok(w.y > a.y && w.y < b.y)
+  assert.equal(w.y, v.y)
+  assert.equal(a.x, (w.x + v.x) / 2)
+  const { x, y, zoom } = layout.viewport
+  for (const [index, node] of layout.nodes.entries()) {
+    const pos = node.position
+    assert.deepEqual(node, { ...nodes[index], position: pos })
+    const right = x + (pos.x + 236) * zoom
+    const top = y + pos.y * zoom
+    assert.ok(x + pos.x * zoom >= 0 && right <= 900 && top >= 72 && top + 118 * zoom <= 600)
+    assert.ok(right <= 700 || top >= 220)
+    for (const other of layout.nodes.slice(index + 1)) {
+      assert.ok(Math.abs(pos.x - other.position.x) >= 236 || Math.abs(pos.y - other.position.y) >= 118)
+    }
+  }
+  byLabel('arrange').onClick()
+  assert.deepEqual(state.workflows[0], layout)
+  t.mock.timers.tick(500)
+  await settle()
+  assert.equal(saves.length, 1)
+  assert.deepEqual(saves[0].edges, edges)
+  assert.deepEqual(saves[0].viewport, layout.viewport)
+  assert.deepEqual(saves[0].nodes.map(node => node.position), layout.nodes.map(node => node.position))
+})
+
+test('arrange fits large disconnected drafts locally and is disabled for an empty canvas', t => {
+  const roles = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [i, 'worker']))
+  const { state, byLabel, saves } = mountArrangement(t, roles, [])
+  byLabel('arrange').onClick()
+  const { nodes, viewport } = state.workflows[0]
+  assert.equal(new Set(nodes.map(node => node.position.y)).size, nodes.length)
+  assert.ok(viewport.zoom > 0 && viewport.y + (nodes.at(-1).position.y + 118) * viewport.zoom <= 600)
+  t.mock.timers.tick(500)
+  assert.equal(state.saveStatus.status, 'error')
+  assert.equal(saves.length, 0)
+  state.workflows[0].nodes = []
+  assert.equal(byLabel('arrange').disabled, true)
+})
+
 test('project switch preserves invalid and failed edits until a successful save', async t => {
   const { state, byText, switchToB } = mountEditor(t)
   const requests = []

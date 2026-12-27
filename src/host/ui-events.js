@@ -20,6 +20,15 @@ export function publishUiEvent(type, payload = {}) {
   return event
 }
 
+export function previewWorkflow(agent, project, workflow) {
+  return publishUiEvent('preview-workflow', {
+    sessionId: agent.id ?? agent.session?.id,
+    project,
+    workflowId: workflow.id,
+    workflowName: workflow.name,
+  })
+}
+
 export function listUiEvents(after = 0, sessionId) {
   prune()
   const cursor = Number.isFinite(Number(after)) ? Number(after) : 0

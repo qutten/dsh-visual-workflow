@@ -1,28 +1,10 @@
-const CATALOG_TTL_MS = 15_000
-let catalogCache = null
+import { mapLimit, messageOf } from './common.js'
 
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error)
-}
+const CATALOG_TTL_MS = 15_000
+let catalogCache = new WeakMap()
 
 export function resetCatalogCacheForTests() {
-  catalogCache = null
-}
-
-async function mapLimit(items, limit, mapper) {
-  const results = new Array(items.length)
-  let cursor = 0
-  async function worker() {
-    while (true) {
-      const index = cursor
-      cursor += 1
-      if (index >= items.length) return
-      results[index] = await mapper(items[index], index)
-    }
-  }
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker())
-  await Promise.all(workers)
-  return results
+  catalogCache = new WeakMap()
 }
 
 /**
@@ -31,18 +13,28 @@ async function mapLimit(items, limit, mapper) {
  * asks for the catalog whenever a project is opened.
  */
 export async function buildModelCatalog(ctx) {
-  const now = Date.now()
-  if (catalogCache && now - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.value
-  }
+  const llm = ctx.get('llm')
+  if (!llm) return { providers: [], errors: ['当前环境没有可用的 LLM 服务'], warnings: [] }
 
+  const cached = catalogCache.get(llm)
+  if (cached && Date.now() < cached.expires) return cached.promise
+
+  // Share an in-flight lookup only among callers using the same DSH service.
+  const entry = { promise: readCatalog(llm), expires: Infinity }
+  catalogCache.set(llm, entry)
+  try {
+    const result = await entry.promise
+    entry.expires = Date.now() + CATALOG_TTL_MS
+    return result
+  } catch (error) {
+    if (catalogCache.get(llm) === entry) catalogCache.delete(llm)
+    throw error
+  }
+}
+
+async function readCatalog(llm) {
   const errors = []
   const warnings = []
-  const llm = ctx.get('llm')
-  if (!llm) {
-    return { providers: [], errors: ['当前环境没有可用的 LLM 服务'], warnings }
-  }
-
   let rawProviders = []
   try {
     rawProviders = llm.listProviders()
@@ -88,12 +80,10 @@ export async function buildModelCatalog(ctx) {
     })
   }
 
-  const value = { providers, errors, warnings }
-  catalogCache = { at: now, value }
-  return value
+  return { providers, errors, warnings }
 }
 
-function normalizeSelection(selection, providers) {
+export function normalizeSelection(selection, providers) {
   if (!selection || typeof selection !== 'object') return null
   const provider = providers.find(item => item.id === selection.provider)
   const model = provider?.models.find(item => item.id === selection.model)
@@ -101,7 +91,7 @@ function normalizeSelection(selection, providers) {
   let reasoningEffort = typeof selection.reasoningEffort === 'string' && selection.reasoningEffort
     ? selection.reasoningEffort
     : null
-  if (reasoningEffort && !model.reasoningEfforts.some(effort => effort.id === reasoningEffort)) {
+  if (reasoningEffort && !(model.reasoningEfforts ?? []).some(effort => effort.id === reasoningEffort)) {
     reasoningEffort = null
   }
   return { provider: provider.id, model: model.id, reasoningEffort }
