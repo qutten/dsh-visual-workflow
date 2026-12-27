@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { loadRunnableWorkflows } from './storage.js'
+import { sessionProject } from './catalog.js'
 import {
   buildLeaderPrompt,
   buildWorkerPrompt,
@@ -177,6 +179,66 @@ function capacityOf(ctx, agent) {
   return { running: 0, limit: Number.isFinite(configured) && configured > 0 ? configured : 8 }
 }
 
+// DSH resolves the tool's depth independently on each call. Bind the extra
+// level to the reserved leader session before its first model step.
+function bindLeaderDelegation(ctx, spec) {
+  if (!ctx.on || !ctx.subagents.getProvider(spec.provider)?.continuable) return
+  if (ctx.subagents.resolveMaxDepth?.() !== 1) return
+  spec.childId = randomUUID()
+  const disposers = []
+  const unsubscribe = ctx.on('agent/created', ({ agent }) => {
+    if (agent.id !== spec.childId || agent.session.header.delegationDepth !== 1) return
+    const { tools, systemPrompt } = agent.ctx
+    const inherited = tools.getRegistration('subagent', agent)
+    if (!inherited || !tools.getRegistration('wait_agent', agent)) return
+    const { description, name, prompt } = inherited.parameters?.properties ?? {}
+    if (!description || !prompt) return
+    disposers.push(tools.register({
+      ...inherited,
+      description: '创建临时普通 Agent，继承领队模型。使用 wait_agent 等待汇报。',
+      parameters: {
+        type: 'object',
+        properties: { description, prompt, ...(name ? { name } : {}) },
+        required: ['description', 'prompt'],
+        additionalProperties: false,
+      },
+      async execute(args, exec) {
+        if (exec.agent !== agent || !disposers.length || ctx.subagents.resolveMaxDepth() === 0) {
+          throw new Error('当前会话无法委派临时普通 Agent')
+        }
+        exec.signal.throwIfAborted()
+        if (typeof args?.description !== 'string' || !args.description.trim()
+          || typeof args.prompt !== 'string' || !args.prompt.trim()
+          || (args.name !== undefined && typeof args.name !== 'string')
+          || Object.keys(args).some(key => !['description', 'name', 'prompt'].includes(key))) {
+          throw new Error('临时普通 Agent 需要任务描述和完整指令，仅可额外指定名称')
+        }
+        const started = await ctx.subagents.startActivation({
+          provider: spec.provider,
+          parent: agent,
+          label: args.description,
+          ...(args.name === undefined ? {} : { name: args.name }),
+          prompt: [{ type: 'text', text: args.prompt }],
+          delivery: 'parent',
+          signal: exec.signal,
+          maxDepth: spec.maxDepth,
+        })
+        return { kind: 'activation', name: started.name }
+      },
+    }))
+    disposers.push(systemPrompt.context({
+      name: 'tool:subagent:depth',
+      order: systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
+      text: '当前领队可使用 subagent 委派一层普通 Agent，并使用 wait_agent 收集结果。',
+    }))
+  })
+  return () => {
+    unsubscribe()
+    for (const dispose of disposers.reverse()) dispose()
+    disposers.length = 0
+  }
+}
+
 /**
  * Run one node as a real DSH subagent. Leaders receive a higher delegation cap
  * so they may create temporary ordinary workers through the standard
@@ -185,6 +247,7 @@ function capacityOf(ctx, agent) {
 async function executeNode(ctx, agent, { workflow, node, prompt, project, signal, maxDepth }) {
   if (!node.instruction.trim()) return { ok: false, error: '节点缺少指令' }
   const controller = new AbortController()
+  let releaseDelegation
   let activation = null
   let onPublishedAbort = null
   const onParentAbort = () => controller.abort(signal.reason)
@@ -212,6 +275,7 @@ async function executeNode(ctx, agent, { workflow, node, prompt, project, signal
       agentOptions,
     }
     if (Number.isSafeInteger(maxDepth) && maxDepth >= 0) spec.maxDepth = maxDepth
+    if (node.role === 'leader') releaseDelegation = bindLeaderDelegation(ctx, spec)
     activation = await ctx.subagents.startActivation(spec)
     if (signal?.aborted) {
       void Promise.resolve(activation.dispose?.()).catch(() => {})
@@ -239,6 +303,7 @@ async function executeNode(ctx, agent, { workflow, node, prompt, project, signal
     if (isCapacityError(error)) return { ok: false, capacity: true }
     return { ok: false, error: formatError(error) }
   } finally {
+    releaseDelegation?.()
     signal?.removeEventListener('abort', onParentAbort)
     if (onPublishedAbort) signal?.removeEventListener('abort', onPublishedAbort)
   }
@@ -551,7 +616,7 @@ export async function handlePreStep(ctx, payload, next) {
   const humanMessages = Array.isArray(messages) ? messages.filter(isHumanMessage) : []
   if (humanMessages.length === 0) return next()
   if (!agent || isSubagentAgent(agent)) return next()
-  const project = agent.session?.header?.cwd
+  const project = sessionProject(ctx, agent)
   if (!project) return next()
 
   // Agent id is the session id in DSH. Scope message ids to the session so a

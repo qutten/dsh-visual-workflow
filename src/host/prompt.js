@@ -34,13 +34,22 @@ export function extractTaskText(messages) {
  * Read the most recent human task from the durable session history. Used by
  * `/workflow` and the captain tool when no new task text accompanies a call.
  */
-export function lastHumanTaskText(agent) {
+export function lastHumanTaskText(agent, { includeWorkflowTask = false } = {}) {
   try {
     const messages = agent?.session?.deriveMessages?.()
     if (Array.isArray(messages)) {
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         const message = messages[index]
-        if (!message || message.role !== 'user' || message.source?.kind !== 'user') continue
+        if (!message || message.role !== 'user') continue
+        if (includeWorkflowTask && message.source?.kind === 'visual-workflow') {
+          if (typeof message.source.taskText === 'string') return message.source.taskText.trim()
+          // Older reports stored the command task only in their formatted text.
+          const report = extractText(message.content)
+          const task = report.match(/(?:^|\n)## 原始用户任务\n([\s\S]*?)\n\n## 执行状态\n/)
+          if (task) return task[1].trim() === '（任务内容见当前对话历史）' ? '' : task[1].trim()
+          return ''
+        }
+        if (message.source?.kind !== 'user') continue
         const text = extractText(message.content)
         if (text) return text
       }
@@ -255,6 +264,7 @@ export function createWorkflowResultMessage({ workflow, execution, taskText = ''
       kind: 'visual-workflow',
       workflowId: workflow.id,
       workflowName: workflow.name,
+      taskText,
       runId,
     },
   }
@@ -275,7 +285,7 @@ export function buildWorkflowAuthoringPrompt({ taskText, conversation, projectNa
     '你是 DeepSeek Harness 的可视化 Workflow 架构师，同时担任该 workflow 的队长（由当前对话的主 Agent 承担）。请根据用户任务设计一个可直接执行的 workflow，并只输出一个 JSON 对象，不要输出 Markdown 代码块或解释。',
     '',
     '必须遵守的结构：',
-    '1. nodes 至少 2 个。role 只能是 captain、leader、worker。',
+    '1. nodes 至少 3 个。role 只能是 captain、leader、worker。',
     '2. 恰好一个 captain（队长，由主 Agent 担任，不生成子 Agent）；至少一个 leader（领队，真实 DSH 子 Agent）；至少一个 worker（普通 Agent，真实 DSH 子 Agent）。',
     '3. edges 方向代表指令/任务方向：captain -> leader 或 worker，leader -> worker。不能连向 captain，不能让 worker 有出边，不能有环。每个非 captain 节点都必须从 captain 可达。',
     '4. 每个节点字段：id（唯一短 ID，如 captain、leader-research、worker-1）、name、role、instruction（清晰具体的职责、输入和期望输出）、provider、model、reasoningEffort（没有则 null）、position {x,y}。',

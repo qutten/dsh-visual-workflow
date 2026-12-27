@@ -412,8 +412,8 @@ window.__ModuleLoader__.load({
         if (node.id && !nodeById.has(node.id)) nodeById.set(node.id, node)
         if (!String(node.name || '').trim()) errors.push(`节点「${label}」缺少名称`)
         if (!String(node.instruction || '').trim()) errors.push(`节点「${label}」缺少指令`)
-        if (!node.provider) errors.push(`节点「${label}」缺少模型供应商`)
-        if (!node.model) errors.push(`节点「${label}」缺少模型`)
+        if (!node.provider?.trim()) errors.push(`节点「${label}」缺少模型供应商`)
+        if (!node.model?.trim()) errors.push(`节点「${label}」缺少模型`)
         if (!ROLES.includes(node.role)) errors.push(tr('roleInvalid', { name: label }))
         if (node.role === 'captain') captainCount += 1
         if (!node.position || !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) {
@@ -514,8 +514,8 @@ window.__ModuleLoader__.load({
         node
         && String(node.name || '').trim()
         && String(node.instruction || '').trim()
-        && node.provider
-        && node.model
+        && node.provider?.trim()
+        && node.model?.trim()
         && ROLES.includes(node.role),
       )
     }
@@ -886,6 +886,8 @@ window.__ModuleLoader__.load({
         storeRef.current = {
           projectPath: null,
           projectTouched: false,
+          projectRevision: 0,
+          loadRevision: 0,
           workflows: [],
           selectedId: null,
           selectedNodeId: null,
@@ -1181,6 +1183,10 @@ window.__ModuleLoader__.load({
 
       function createNodeAt(worldX, worldY, role = 'worker') {
         const state = storeRef.current
+        if (state.models.loading) {
+          showToast(tRef.current('modelsLoading'))
+          return
+        }
         const workflow = ensureWorkflow()
         if (!workflow) return
         if (role === 'captain' && workflowHasRole(workflow, 'captain')) {
@@ -1429,12 +1435,13 @@ window.__ModuleLoader__.load({
 
       async function loadModels(project) {
         const state = storeRef.current
-        state.models = { ...state.models, loading: true, error: null }
+        const revision = state.projectRevision
+        state.models = { providers: [], defaultSelection: null, loading: true, error: null, errors: [], warnings: [] }
         bump()
         try {
           const query = project ? `?path=${encodeURIComponent(project)}` : ''
           const result = await apiGet(`models${query}`)
-          if (project && storeRef.current.projectPath !== project) return
+          if (state.projectRevision !== revision) return
           state.models = {
             providers: result.providers || [],
             defaultSelection: result.defaultSelection || null,
@@ -1445,6 +1452,7 @@ window.__ModuleLoader__.load({
           }
           bump()
         } catch (error) {
+          if (state.projectRevision !== revision) return
           state.models = { ...state.models, loading: false, error: error?.message || String(error) }
           bump()
         }
@@ -1452,14 +1460,31 @@ window.__ModuleLoader__.load({
 
       async function loadProject(project, options = {}) {
         const state = storeRef.current
+        const request = ++state.loadRevision
+        const before = new Map(state.workflows.map(item => [item.id, item]))
         state.loadingProject = true
         state.projectError = null
         bump()
         try {
           const result = await apiGet(`project?path=${encodeURIComponent(project)}`)
-          if (storeRef.current.projectPath !== project) return
-          state.workflows = result.workflows || []
+          if (state.projectPath !== project || request !== state.loadRevision) return
+          // Local edits replace their workflow object, even if autosave has
+          // already finished by the time this request returns.
+          const local = new Map(state.workflows.map(item => [item.id, item]))
+          const changed = new Set(state.workflows.filter(item => before.get(item.id) !== item).map(item => item.id))
+          const workflows = (result.workflows || [])
+            .filter(item => !before.has(item.id) || local.has(item.id))
+            .map(item => changed.has(item.id) ? local.get(item.id) : item)
+          const loadedIds = new Set(workflows.map(item => item.id))
+          for (const id of changed) {
+            if (!loadedIds.has(id)) workflows.push(local.get(id))
+          }
+          state.workflows = workflows
           state.loadingProject = false
+          if (changed.has(state.selectedId)) {
+            bump()
+            return
+          }
           if (!options.keepSelection || !state.workflows.some(workflow => workflow.id === state.selectedId)) {
             state.selectedId = state.workflows[0]?.id ?? null
             state.selectedNodeId = null
@@ -1475,7 +1500,7 @@ window.__ModuleLoader__.load({
           else state.saveStatus = { status: 'saved', message: '' }
           bump()
         } catch (error) {
-          if (storeRef.current.projectPath !== project) return
+          if (state.projectPath !== project || request !== state.loadRevision) return
           state.loadingProject = false
           state.projectError = error?.message || String(error)
           bump()
@@ -1491,8 +1516,10 @@ window.__ModuleLoader__.load({
           return
         }
         clearAllSaveTimers()
+        state.projectRevision += 1
         state.projectPath = project
         state.projectTouched = true
+        state.confirmDeleteId = null
         state.workflows = []
         state.selectedId = null
         state.selectedNodeId = null
@@ -1512,14 +1539,15 @@ window.__ModuleLoader__.load({
       async function selectWorkflow(workflowId) {
         const state = storeRef.current
         if (workflowId === state.selectedId) return
+        const revision = state.projectRevision
         const oldId = state.selectedId
         if (oldId) await flushSave(oldId)
+        if (state.projectRevision !== revision || state.selectedId !== oldId) return
         const timer = saveTimersRef.current.get(oldId)
         if (timer) {
           clearTimeout(timer)
           saveTimersRef.current.delete(oldId)
         }
-        if (storeRef.current.selectedId !== oldId) return
         state.selectedId = workflowId
         state.selectedNodeId = null
         state.selectedEdgeId = null
@@ -1542,6 +1570,8 @@ window.__ModuleLoader__.load({
         }
         const workflow = state.workflows.find(item => item.id === workflowId)
         if (!workflow || !state.projectPath) return
+        const project = state.projectPath
+        const revision = state.projectRevision
         const timer = saveTimersRef.current.get(workflowId)
         if (timer) {
           clearTimeout(timer)
@@ -1551,7 +1581,8 @@ window.__ModuleLoader__.load({
           await saveInFlightRef.current.get(workflowId)
         }
         try {
-          await apiPost('delete', { project: state.projectPath, id: workflow.id, fileName: workflow.fileName || null })
+          await apiPost('delete', { project, id: workflow.id, fileName: workflow.fileName || null })
+          if (state.projectRevision !== revision) return
           dirtyIdsRef.current.delete(workflowId)
           const list = state.workflows.filter(item => item.id !== workflowId)
           state.workflows = list
@@ -1568,6 +1599,7 @@ window.__ModuleLoader__.load({
           }
           bump()
         } catch (error) {
+          if (state.projectRevision !== revision) return
           showToast(error?.message || String(error), 'error')
         }
       }
@@ -1575,8 +1607,10 @@ window.__ModuleLoader__.load({
       async function refreshProject() {
         const state = storeRef.current
         if (!state.projectPath) return
+        const revision = state.projectRevision
         await flushAllDirty()
-        if (dirtyIdsRef.current.size > 0) {
+        if (state.projectRevision !== revision) return
+        if (dirtyIdsRef.current.size > 0 || saveInFlightRef.current.size > 0) {
           showToast(tRef.current('fixUnsavedFirst'), 'error')
           return
         }
@@ -2131,8 +2165,8 @@ window.__ModuleLoader__.load({
             key: item.role,
             type: 'button',
             className: `wf-btn wf-role-btn wf-btn-block${item.primary ? ' wf-btn-primary' : ''}`,
-            disabled: item.role === 'captain' && captainExists,
-            title: item.role === 'captain' && captainExists ? t('captainExists') : item.hint,
+            disabled: models.loading || (item.role === 'captain' && captainExists),
+            title: models.loading ? t('modelsLoading') : item.role === 'captain' && captainExists ? t('captainExists') : item.hint,
             onClick: () => createNodeAtCenter(item.role),
           }, [
             h('span', { key: 'dot', className: `wf-role-dot is-${item.role}` }),
@@ -2370,17 +2404,19 @@ window.__ModuleLoader__.load({
           items.push({
             label: t('createCaptain'),
             icon: PlusIcon,
-            disabled: existingCaptain,
+            disabled: models.loading || existingCaptain,
             onClick: () => createNodeAt(baseX, baseY, 'captain'),
           })
           items.push({
             label: t('createLeader'),
             icon: PlusIcon,
+            disabled: models.loading,
             onClick: () => createNodeAt(baseX + 18, baseY + 18, 'leader'),
           })
           items.push({
             label: t('createWorker'),
             icon: PlusIcon,
+            disabled: models.loading,
             onClick: () => createNodeAt(baseX + 36, baseY + 36, 'worker'),
           })
         }
@@ -2557,22 +2593,27 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             let cancelled = false
             let timer = null
-            let cursor = 0
+            const cursors = new Map()
             async function poll() {
               if (cancelled) return
               try {
-                const data = await apiGet(`ui/events?after=${cursor}`)
-                for (const event of data.events || []) {
-                  if (event.type === 'preview-workflow') {
-                    if (!openPreview(event)) break
-                  }
-                  cursor = Math.max(cursor, event.seq)
-                  try { await apiPost('ui/ack', { seq: event.seq }) } catch { /* A later poll can retry. */ }
-                }
+                const sessionId = ctx.sidebarRight.mounted.getSnapshot()
+                if (sessionId) await pollSession(sessionId)
               } catch {
                 // Polling failures are retried below.
               }
               if (!cancelled) timer = setTimeout(poll, 700)
+            }
+            async function pollSession(sessionId) {
+              const cursor = cursors.get(sessionId) ?? 0
+              const data = await apiGet(`ui/events?sessionId=${encodeURIComponent(sessionId)}&after=${cursor}`)
+              for (const event of data.events || []) {
+                if (cancelled || ctx.sidebarRight.mounted.getSnapshot() !== sessionId) return
+                if (event.sessionId !== sessionId) continue
+                if (event.type === 'preview-workflow' && !openPreview(event)) break
+                await apiPost('ui/ack', { seq: event.seq, sessionId })
+                cursors.set(sessionId, event.seq)
+              }
             }
             void poll()
             return () => {

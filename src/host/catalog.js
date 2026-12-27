@@ -107,6 +107,11 @@ function normalizeSelection(selection, providers) {
   return { provider: provider.id, model: model.id, reasoningEffort }
 }
 
+export function sessionProject(ctx, agent) {
+  const service = ctx.get?.('workingDirectory') ?? ctx.workingDirectory
+  return service?.get?.(agent.session) ?? agent.session?.header?.cwd
+}
+
 /**
  * New nodes inherit the newest live main Agent in this project when one exists,
  * otherwise DSH's configured default model selection.
@@ -120,7 +125,7 @@ export function defaultSelectionForProject(ctx, project, catalog) {
     const agents = ctx.get('agents')?.list?.() ?? []
     const candidates = agents
       .filter(agent => agent?.session?.header && agent.session.header.origin !== 'subagent')
-      .filter(agent => !project || agent.session.header.cwd === project)
+      .filter(agent => !project || sessionProject(ctx, agent) === project)
       .sort((left, right) => (right.session.header.createdAt ?? 0) - (left.session.header.createdAt ?? 0))
     if (candidates.length > 0) selection = candidates[0].model?.current?.() ?? null
   } catch {

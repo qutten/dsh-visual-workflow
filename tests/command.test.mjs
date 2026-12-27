@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { resetCatalogCacheForTests } from '../src/host/catalog.js'
+import { defaultSelectionForProject, resetCatalogCacheForTests } from '../src/host/catalog.js'
+import { executeWorkflowManage } from '../src/host/captain-tool.js'
 import {
   CANCEL_LABEL,
   KEEP_DRAFT_LABEL,
@@ -11,7 +12,7 @@ import {
   executeWorkflowCommand,
 } from '../src/host/command.js'
 import { listWorkflows, saveWorkflow } from '../src/host/storage.js'
-import { listUiEvents, resetUiEventsForTests } from '../src/host/ui-events.js'
+import { ackUiEvents, listUiEvents, publishUiEvent, resetUiEventsForTests } from '../src/host/ui-events.js'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tempRoot = path.join(projectRoot, '.tmp')
@@ -168,6 +169,32 @@ test('/workflow lists existing workflows, runs the chosen one, and hands reports
   assert.match(report, /资料员-output/)
 })
 
+test('captain approval reruns the slash task even when a previous chat task exists', async t => {
+  const project = await makeProject(t)
+  await saveCommandWorkflow(project)
+  const runtime = makeRuntime({ answer: question => question.options[0].label })
+  const messages = [human('之前的普通任务')]
+  const { agent, followups } = makeAgent(project, messages)
+  const signal = new AbortController().signal
+  const result = await executeWorkflowCommand(runtime.ctx, { agent, signal, rawInput: '本次命令任务' })
+  assert.equal(result.kind, 'success')
+  messages.push(followups[0])
+  const revised = { ...GENERATED_WORKFLOW, id: 'wf-command' }
+  const args = { action: 'save', workflowJson: JSON.stringify(revised) }
+  await executeWorkflowManage(runtime.ctx, args, { agent, signal })
+  assert.match(runtime.started.at(-1).spec.prompt[0].text, /本次命令任务/)
+  assert.doesNotMatch(runtime.started.at(-1).spec.prompt[0].text, /之前的普通任务/)
+
+  delete followups[0].source.taskText
+  messages.shift()
+  await executeWorkflowManage(runtime.ctx, args, { agent, signal })
+  assert.equal(runtime.started.length, 6)
+  assert.match(runtime.started.at(-1).spec.prompt[0].text, /本次命令任务/)
+  messages.push(human('新任务'))
+  await executeWorkflowManage(runtime.ctx, args, { agent, signal })
+  assert.match(runtime.started.at(-1).spec.prompt[0].text, /新任务/)
+})
+
 test('/workflow cancel leaves the turn untouched', async (t) => {
   const project = await makeProject(t)
   await saveCommandWorkflow(project)
@@ -207,12 +234,45 @@ test('/workflow without workflows generates, previews, asks, and runs when appro
   assert.deepEqual(runtime.asked[0].questions[0].options.map(option => option.label), [RUN_GENERATED_LABEL, KEEP_DRAFT_LABEL])
   const events = listUiEvents(0)
   assert.equal(events.length, 1)
+  assert.equal(events[0].sessionId, agent.id)
   assert.equal(events[0].type, 'preview-workflow')
   assert.equal(events[0].workflowId, 'wf-auto-command')
   assert.deepEqual(runtime.started.map(item => item.nodeName).sort(), ['资料员', '调研领队'].sort())
   assert.equal(followups.length, 1)
   assert.match(followups[0].content[0].text, /请帮我调研 DSH 插件机制/)
   assert.match(followups[0].content[0].text, /资料员-output/)
+})
+
+test('concurrent automatic generation with identical IDs keeps both previews and files distinct', async t => {
+  const project = await makeProject(t)
+  const ready = Promise.withResolvers()
+  let arrived = 0
+  async function generate(name) {
+    const output = JSON.stringify({ ...GENERATED_WORKFLOW, name })
+    const runtime = makeRuntime({ answer: RUN_GENERATED_LABEL, outputs: [output] })
+    const llm = runtime.ctx.get('llm')
+    const stream = llm.stream
+    llm.stream = async function* () {
+      if (++arrived === 2) ready.resolve()
+      await ready.promise
+      yield* stream()
+    }
+    const { agent, followups } = makeAgent(project)
+    agent.id = name
+    const result = await executeWorkflowCommand(runtime.ctx, {
+      agent, rawInput: name, signal: new AbortController().signal,
+    })
+    assert.equal(result.kind, 'success')
+    return followups[0].source
+  }
+  const reports = await Promise.all([generate('A'), generate('B')])
+  const { workflows } = await listWorkflows(project)
+  assert.equal(workflows.length, 2)
+  assert.equal(new Set(workflows.map(item => item.id)).size, 2)
+  for (const report of reports) {
+    assert.equal(workflows.find(item => item.id === report.workflowId).name, report.workflowName)
+    assert.equal(listUiEvents().find(event => event.workflowId === report.workflowId).workflowName, report.workflowName)
+  }
 })
 
 test('/workflow without workflows keeps the generated draft when the user declines', async (t) => {
@@ -268,3 +328,60 @@ test('/workflow with existing workflows but no task text errors before asking', 
   assert.equal(runtime.started.length, 0)
   assert.equal(followups.length, 0)
 })
+
+test('preview acknowledgements only consume events for the displayed session', () => {
+  const first = publishUiEvent('preview-workflow', { sessionId: 'A' })
+  const second = publishUiEvent('preview-workflow', { sessionId: 'B' })
+  assert.deepEqual(listUiEvents(0, 'B'), [second])
+  ackUiEvents(second.seq, 'B')
+  assert.deepEqual(listUiEvents(), [first])
+})
+
+test('command, captain and child agents use the current workspace after a directory change', async t => {
+  const old = await makeProject(t)
+  const current = await makeProject(t)
+  const { agent } = makeAgent(old)
+  const { ctx, started } = makeRuntime({ answer: RUN_GENERATED_LABEL, outputs: [JSON.stringify(GENERATED_WORKFLOW)] })
+  const lookup = ctx.get
+  ctx.get = key => {
+    if (key === 'workingDirectory') return { get: () => current }
+    if (key === 'agents') return { list: () => [agent] }
+    return lookup(key)
+  }
+  const catalog = { providers: [{ id: 'mock', models: [{ id: 'fallback', reasoningEfforts: [] }, { id: 'mock-a', reasoningEfforts: [] }] }] }
+  assert.equal(defaultSelectionForProject(ctx, current, catalog).model, 'mock-a')
+  assert.equal(defaultSelectionForProject(ctx, old, catalog).model, 'fallback')
+  const result = await executeWorkflowCommand(ctx, { agent, rawInput: '调研', signal: new AbortController().signal })
+  assert.equal(result.kind, 'success')
+  assert.equal((await listWorkflows(old)).workflows.length, 0)
+  assert.equal(started.length, 2)
+  for (const { spec } of started) assert.equal(spec.cwd, current)
+  const list = await executeWorkflowManage(ctx, { action: 'list' }, { agent })
+  assert.ok(list.text.includes(GENERATED_WORKFLOW.name))
+})
+
+for (const stage of ['stream', 'temporary file']) {
+  test('cancelling at ' + stage + ' prevents publication and confirmation', async t => {
+    const project = await makeProject(t)
+    const { agent } = makeAgent(project)
+    const { ctx, asked, started } = makeRuntime({ answer: RUN_GENERATED_LABEL, outputs: [JSON.stringify(GENERATED_WORKFLOW)] })
+    const controller = new AbortController()
+    if (stage === 'stream') {
+      const llm = ctx.get('llm')
+      const stream = llm.stream
+      llm.stream = async function* () {
+        yield* stream()
+        controller.abort()
+      }
+    } else {
+      const write = fs.writeFile
+      t.mock.method(fs, 'writeFile', async (...args) => {
+        await write(...args)
+        if (args[0].startsWith(project)) controller.abort()
+      })
+    }
+    await assert.rejects(executeWorkflowCommand(ctx, { agent, rawInput: '调研', signal: controller.signal }), { name: 'AbortError' })
+    assert.equal((await listWorkflows(project)).workflows.length, 0)
+    assert.deepEqual([asked.length, started.length, listUiEvents().length], [0, 0, 0])
+  })
+}

@@ -1,4 +1,5 @@
 import { loadRunnableWorkflows, saveWorkflow } from './storage.js'
+import { sessionProject } from './catalog.js'
 import { generateWorkflowDraft } from './generator.js'
 import {
   answerSelection,
@@ -52,7 +53,7 @@ export async function executeWorkflowCommand(ctx, invocation) {
   if (!agent || isSubagentAgent(agent)) {
     return { kind: 'error', text: 'workflow 指令只能在主对话中使用。' }
   }
-  const project = agent.session?.header?.cwd
+  const project = sessionProject(ctx, agent)
   if (!project) return { kind: 'error', text: '当前会话没有可用的项目目录。' }
   const typedTask = String(rawInput ?? '').trim()
   const taskText = typedTask || lastHumanTaskText(agent)
@@ -64,6 +65,7 @@ export async function executeWorkflowCommand(ctx, invocation) {
     return { kind: 'error', text: `读取 workflow 失败：${messageOf(error)}` }
   }
 
+  signal?.throwIfAborted()
   if (listed.workflows.length > 0) {
     if (!taskText) {
       return { kind: 'error', text: '请在 /workflow 后写明任务，或先在对话中发送任务描述，再使用 /workflow。' }
@@ -109,12 +111,21 @@ export async function executeWorkflowCommand(ctx, invocation) {
     return { kind: 'error', text: `自动创建 workflow 失败：${messageOf(error)}` }
   }
 
-  const saved = await saveWorkflow(project, generated.workflow)
+  let saved
+  try {
+    signal?.throwIfAborted()
+    saved = await saveWorkflow(project, generated.workflow, { createOnly: true, signal })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return { kind: 'error', text: `保存自动创建的 workflow 失败：${messageOf(error)}` }
+  }
+  signal?.throwIfAborted()
   if (!saved.ok) {
     return { kind: 'error', text: `自动生成的 workflow 未通过校验：${saved.errors.join('；')}` }
   }
   const workflow = saved.workflow
   publishUiEvent('preview-workflow', {
+    sessionId: agent.id ?? agent.session?.id,
     project,
     workflowId: workflow.id,
     workflowName: workflow.name,
@@ -145,6 +156,7 @@ export async function executeWorkflowCommand(ctx, invocation) {
     }
   }
 
+  signal?.throwIfAborted()
   const selected = answerSelection(answer, GENERATED_QUESTION_ID)
   if (selected !== RUN_GENERATED_LABEL) {
     return {

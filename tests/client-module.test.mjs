@@ -78,7 +78,7 @@ function registerClient(react = ReactMock) {
     },
   }
   plugin.apply(ctx)
-  return { registrations, dictionaries, tabTypes }
+  return { registrations, dictionaries, tabTypes, sidebarRight: ctx.sidebarRight }
 }
 
 test('client module registers the sidebar entry and main canvas with complete locales', () => {
@@ -119,34 +119,48 @@ test('client module registers the sidebar entry and main canvas with complete lo
   assert.equal(en.title, 'Workflow')
 })
 
-test('project switch preserves invalid and failed edits until a successful save', async t => {
+function mountEditor(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const refs = []
+  let index = 0
   const { registrations } = registerClient({
     ...ReactMock,
     useRef(value) {
-      const ref = { current: value }
-      refs.push(ref)
-      return ref
+      const slot = index++
+      if (!refs[slot]) refs[slot] = { current: value }
+      return refs[slot]
     },
   })
   const page = registrations.find(item => item.slot === 'main').registration.component
-  const tree = page({ useWorkspaces: () => [{ path: 'A' }, { path: 'B' }] })
+  function render() {
+    index = 0
+    const tree = page({ useWorkspaces: () => [{ path: 'A' }, { path: 'B' }] })
+    const elements = []
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit)
+      if (!node?.children) return
+      elements.push(node)
+      visit(node.children)
+    }
+    visit(tree)
+    return elements
+  }
+  render()
   const state = refs.find(ref => ref.current?.workflows).current
   state.projectPath = 'A'
-  const elements = []
-  function visit(node) {
-    if (Array.isArray(node)) return node.forEach(visit)
-    if (!node?.children) return
-    elements.push(node)
-    visit(node.children)
-  }
-  visit(tree)
-  const select = elements.find(node => node.props['aria-label'] === 'project')
+  const byLabel = label => render().find(node => node.props['aria-label'] === label).props
+  const byText = text => render().find(node => node.children.flat().includes(text)).props
   const switchToB = async () => {
-    select.props.onChange({ target: { value: 'B' } })
-    await new Promise(resolve => setImmediate(resolve))
+    byLabel('project').onChange({ target: { value: 'B' } })
+    await settle()
   }
+  return { state, byLabel, byText, switchToB, render }
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('project switch preserves invalid and failed edits until a successful save', async t => {
+  const { state, byText, switchToB } = mountEditor(t)
   const requests = []
   let fail = true
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -154,7 +168,7 @@ test('project switch preserves invalid and failed edits until a successful save'
     if (fail) throw new Error('Save failed')
     return { ok: true, text: async () => '{}' }
   })
-  const workflow = elements.find(node => node.children.flat().includes('newWorkflow')).props.onClick()
+  const workflow = byText('newWorkflow').onClick()
   workflow.name = ''
   await switchToB()
   assert.equal(state.projectPath, 'A')
@@ -174,4 +188,117 @@ test('project switch preserves invalid and failed edits until a successful save'
   assert.equal(requests[1].body.project, 'A')
   assert.equal(requests[1].body.workflow.name, 'Edited')
   assert.equal(state.projectPath, 'B')
+})
+
+test('refresh merges edits and new workflows made while the request is pending', async t => {
+  const { state, byLabel, byText } = mountEditor(t)
+  const original = { id: 'id', name: 'Original', nodes: [], edges: [], valid: true }
+  state.workflows = [original]
+  state.selectedId = original.id
+  const refresh = Promise.withResolvers()
+  const saved = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/project?')) return refresh.promise
+    const { workflow } = JSON.parse(options.body)
+    saved.push(workflow.name)
+    return Response.json({ workflow })
+  })
+  byLabel('refresh').onClick()
+  await settle()
+  byLabel('namePlaceholder').onChange({ target: { value: 'Edited' } })
+  const added = byText('newWorkflow').onClick()
+  refresh.resolve(Response.json({ workflows: [original, { ...original, id: 'other' }] }))
+  await settle()
+  assert.equal(state.selectedId, added.id)
+  assert.equal(state.saveStatus.status, 'dirty')
+  assert.deepEqual(state.workflows.map(item => item.name), ['Edited', 'Original', added.name])
+  t.mock.timers.tick(500)
+  await settle()
+  assert.deepEqual(saved, ['Edited', added.name])
+})
+
+test('a late deletion from project A preserves the same ID and autosave in B', async t => {
+  const { state, byLabel, byText, switchToB } = mountEditor(t)
+  const workflow = { id: 'same', name: 'A', nodes: [], edges: [], valid: true, fileName: 'same.json' }
+  state.workflows = [workflow]
+  state.selectedId = workflow.id
+  const deletion = Promise.withResolvers()
+  const writes = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.body) writes.push(JSON.parse(options.body))
+    if (url.endsWith('/delete')) return deletion.promise
+    if (url.includes('/project?')) return Response.json({ workflows: [{ ...workflow, name: 'B' }] })
+    return Response.json({})
+  })
+  const click = { stopPropagation() {} }
+  byLabel('delete').onClick(click)
+  byText('confirmDelete').onClick(click)
+  await switchToB()
+  byLabel('namePlaceholder').onChange({ target: { value: 'Edited B' } })
+  deletion.resolve(Response.json({ ok: true }))
+  await settle()
+  t.mock.timers.tick(500)
+  await settle()
+  assert.equal(state.workflows[0].name, 'Edited B')
+  assert.deepEqual(writes.map(item => item.project), ['A', 'B'])
+  assert.equal(writes[1].workflow.name, 'Edited B')
+})
+
+test('project switches discard stale model responses before allowing node creation', async t => {
+  const { state, byLabel, byText, switchToB, render } = mountEditor(t)
+  const pending = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!url.includes('/models')) return { ok: true, text: async () => '{"workflows":[]}' }
+    return new Promise((resolve, reject) => pending.push({ resolve, reject }))
+  })
+  state.models = { providers: [{ id: 'old' }], defaultSelection: { provider: 'old' }, loading: false }
+  await switchToB()
+  assert.equal(state.models.defaultSelection, null)
+  assert.deepEqual(state.models.providers, [])
+  byLabel('project').onChange({ target: { value: 'A' } })
+  await settle()
+  await switchToB()
+  pending[0].reject(new Error('stale'))
+  await settle()
+  assert.equal(state.models.loading, true)
+  byText('newWorkflow').onClick()
+  const button = () => render().find(node => node.props.className?.includes('wf-role-btn') && node.props.key === 'captain').props
+  assert.equal(button().disabled, true)
+  pending[2].resolve({ ok: true, text: async () => JSON.stringify({
+    providers: [{ id: 'B', models: [{ id: 'b' }] }], defaultSelection: { provider: 'B', model: 'b' },
+  }) })
+  pending[1].resolve({ ok: true, text: async () => '{}' })
+  await settle()
+  button().onClick()
+  assert.equal(state.workflows[0].nodes[0].provider, 'B')
+})
+
+test('preview poll discards a reply after the sidebar switches sessions', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let effect
+  const { registrations, sidebarRight } = registerClient({ ...ReactMock, useEffect(fn) { effect = fn } })
+  let session = 'A'
+  sidebarRight.mounted = { getSnapshot: () => session }
+  const open = t.mock.method(sidebarRight, 'openTab')
+  const requests = []
+  t.mock.method(globalThis, 'fetch', (url, options) => new Promise(resolve => requests.push({ url, options, resolve })))
+  registrations.find(item => item.slot === 'shell.overlay').registration.component()
+  const dispose = effect()
+  t.after(dispose)
+  const reply = { ok: true, text: async () => JSON.stringify({
+    events: [{ sessionId: 'A', seq: 1, type: 'preview-workflow', project: 'P', workflowId: 'W' }],
+  }) }
+  assert.match(requests[0].url, /sessionId=A/)
+  session = 'B'
+  requests[0].resolve(reply)
+  await settle()
+  assert.equal(open.mock.callCount(), 0)
+  assert.equal(requests.length, 1)
+  session = 'A'
+  t.mock.timers.tick(700)
+  requests[1].resolve(reply)
+  await settle()
+  assert.equal(open.mock.callCount(), 1)
+  assert.deepEqual(JSON.parse(requests[2].options.body), { sessionId: 'A', seq: 1 })
+  requests[2].resolve({ ok: true, text: async () => '{}' })
 })

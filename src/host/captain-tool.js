@@ -4,6 +4,7 @@ import {
   saveDraft,
   saveWorkflow,
 } from './storage.js'
+import { sessionProject } from './catalog.js'
 import {
   describeWorkflow,
   isSubagentAgent,
@@ -79,7 +80,7 @@ export async function executeWorkflowManage(ctx, args, exec) {
   if (!agent || isSubagentAgent(agent)) {
     throw new Error('workflow_manage 仅队长（当前主 Agent）可用。')
   }
-  const project = agent.session?.header?.cwd
+  const project = sessionProject(ctx, agent)
   if (!project) throw new Error('当前会话没有可用的项目目录。')
   const action = args?.action
 
@@ -124,7 +125,10 @@ export async function executeWorkflowManage(ctx, args, exec) {
     parsed.id = requestedId
   }
 
-  const savedDraft = await saveDraft(project, parsed)
+  const taskText = typeof args?.task === 'string' && args.task.trim()
+    ? args.task.trim()
+    : lastHumanTaskText(agent, { includeWorkflowTask: true })
+  const savedDraft = await saveDraft(project, parsed, { forApproval: true })
   if (!savedDraft.ok) throw new Error(`workflow 草稿无效：${savedDraft.errors.join('；')}`)
   const draft = savedDraft.workflow
   const reason = typeof args?.reason === 'string' ? args.reason.trim().replace(/[。.!！]+$/u, '') : ''
@@ -172,16 +176,14 @@ export async function executeWorkflowManage(ctx, args, exec) {
   const promotedInput = existing?.fileName ? { ...draft, fileName: existing.fileName } : draft
   const promoted = await saveWorkflow(project, promotedInput)
   if (!promoted.ok) throw new Error(`采用修改后的 workflow 失败：${promoted.errors.join('；')}`)
-  await deleteDraft(project, draft.id).catch(() => {})
+  await deleteDraft(project, draft.id, savedDraft.revision).catch(() => {})
   publishUiEvent('preview-workflow', {
+    sessionId: agent.id ?? agent.session?.id,
     project,
     workflowId: promoted.workflow.id,
     workflowName: promoted.workflow.name,
   })
 
-  const taskText = typeof args?.task === 'string' && args.task.trim()
-    ? args.task.trim()
-    : lastHumanTaskText(agent)
   if (!taskText) {
     return {
       ok: true,

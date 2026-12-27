@@ -20,15 +20,15 @@ export function publishUiEvent(type, payload = {}) {
   return event
 }
 
-export function listUiEvents(after = 0) {
+export function listUiEvents(after = 0, sessionId) {
   prune()
   const cursor = Number.isFinite(Number(after)) ? Number(after) : 0
-  return events.filter(event => event.seq > cursor)
+  return events.filter(event => event.seq > cursor && (sessionId === undefined || event.sessionId === sessionId))
 }
 
-export function ackUiEvents(seq) {
+export function ackUiEvents(seq, sessionId) {
   const cursor = Number.isFinite(Number(seq)) ? Number(seq) : 0
-  events = events.filter(event => event.seq > cursor)
+  events = events.filter(event => event.sessionId !== sessionId || event.seq > cursor)
   return { ok: true }
 }
 

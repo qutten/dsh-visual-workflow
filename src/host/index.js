@@ -128,7 +128,9 @@ async function handleDelete(request) {
 function handleUiEvents(request) {
   const url = new URL(request.url)
   const after = Number(url.searchParams.get('after') ?? 0)
-  const events = listUiEvents(Number.isFinite(after) ? after : 0)
+  const sessionId = url.searchParams.get('sessionId')
+  if (!sessionId) return errorResponse(400, '缺少会话 ID')
+  const events = listUiEvents(after, sessionId)
   return jsonResponse({ ok: true, events })
 }
 
@@ -136,7 +138,8 @@ async function handleUiAck(request) {
   try {
     const body = await readJsonBody(request)
     if (!body || typeof body !== 'object') throw Object.assign(new Error('请求体格式错误'), { status: 400 })
-    return jsonResponse(ackUiEvents(body.seq))
+    if (typeof body.sessionId !== 'string' || !body.sessionId) return errorResponse(400, '缺少会话 ID')
+    return jsonResponse(ackUiEvents(body.seq, body.sessionId))
   } catch (error) {
     return routeError(error)
   }

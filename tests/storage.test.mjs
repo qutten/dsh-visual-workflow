@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  MAX_WORKFLOW_BYTES,
   deleteDraft,
   deleteWorkflow,
   draftsDir,
@@ -209,6 +210,39 @@ test('invalid edits do not overwrite the last valid workflow on disk', async (t)
   assert.equal(await fs.readFile(filePath, 'utf8'), before)
 })
 
+test('failed Windows rename retries preserve the previous file and clean up temporary files', async t => {
+  const project = await makeTempProject(t)
+  const saved = await saveWorkflow(project, workflow())
+  const dir = workflowsDir(project)
+  const target = path.join(dir, saved.fileName)
+  const before = await fs.readFile(target, 'utf8')
+  t.mock.method(fs, 'rename', async () => {
+    throw Object.assign(new Error('File locked'), { code: 'EPERM' })
+  })
+  await assert.rejects(saveWorkflow(project, workflow({ name: 'Edited' })), { code: 'EPERM' })
+  assert.equal(await fs.readFile(target, 'utf8'), before)
+  assert.deepEqual(await fs.readdir(dir), [saved.fileName])
+})
+
+test('exclusive creation on a volume without hard links cannot replace a competing file', async t => {
+  const project = await makeTempProject(t)
+  const other = workflow({ name: 'Concurrent save' })
+  let inserted = false
+  t.mock.method(fs, 'link', async (source, target) => {
+    if (!inserted) {
+      await fs.writeFile(target, JSON.stringify(other), { flag: 'wx' })
+      inserted = true
+    }
+    throw Object.assign(new Error('Hard links unavailable'), { code: 'ENOTSUP' })
+  })
+  const saved = await saveWorkflow(project, workflow({ name: 'Generated' }), { createOnly: true })
+  assert.equal(saved.ok, true)
+  assert.notEqual(saved.workflow.id, other.id)
+  const { workflows } = await listWorkflows(project)
+  assert.equal(workflows.length, 2)
+  assert.equal(workflows.find(item => item.id === other.id).name, other.name)
+})
+
 test('broken JSON files are listed as invalid and excluded from runnable workflows', async (t) => {
   const project = await makeTempProject(t)
   const dir = workflowsDir(project)
@@ -256,6 +290,15 @@ test('draft reads, updates and deletion distinguish Chinese IDs and legacy files
   await deleteDraft(project, '测试')
   assert.equal((await loadDraft(project, '测试')).missing, true)
   for (const id of ['设计', '审核', '_']) assert.equal((await loadDraft(project, id)).workflow.id, id)
+})
+
+test('ordinary edits stay independent of a pending approval for the same ID', async t => {
+  const project = await makeTempProject(t)
+  const pending = await saveDraft(project, workflow(), { forApproval: true })
+  const edit = await saveDraft(project, workflow({ name: 'New edit' }))
+  assert.notEqual(edit.fileName, pending.fileName)
+  await deleteDraft(project, pending.workflow.id, pending.revision)
+  assert.equal((await loadDraft(project, pending.workflow.id)).workflow.name, 'New edit')
 })
 
 test('duplicate edge IDs on distinct connections cannot replace a valid workflow', async t => {
@@ -315,4 +358,49 @@ test('null coordinates and viewport values are rejected instead of becoming zero
   assert.equal(validation.ok, false)
   assert.match(validation.errors.join('\n'), /缺少有效坐标/)
   assert.match(validation.errors.join('\n'), /viewport 无效/)
+})
+
+test('lossy IDs have distinct files and preserve legacy owners including inferred IDs', async t => {
+  const project = await makeTempProject(t)
+  const dir = workflowsDir(project)
+  await fs.mkdir(dir, { recursive: true })
+  const legacy = path.join(dir, '_.json')
+  await fs.writeFile(legacy, JSON.stringify(workflow({ id: undefined })))
+  for (const id of ['设计', '验收']) {
+    assert.equal((await saveWorkflow(project, workflow({ id }))).ok, true)
+  }
+  assert.equal((await saveWorkflow(project, workflow({ id: '其他', fileName: '_.json' }))).ok, false)
+  assert.deepEqual(new Set((await listWorkflows(project)).workflows.map(item => item.id)), new Set(['_', '设计', '验收']))
+  await fs.writeFile(legacy, JSON.stringify(workflow({ id: '旧版' })))
+  assert.equal((await saveWorkflow(project, workflow({ id: '旧版' }))).fileName, '_.json')
+})
+
+test('serialized UTF-8 size bounds all writes and preserves prior versions', async t => {
+  const project = await makeTempProject(t)
+  const original = workflow()
+  await saveWorkflow(project, original)
+  await saveDraft(project, original)
+  const large = workflow({ description: '图'.repeat(Math.floor((MAX_WORKFLOW_BYTES - 700) / 3)) })
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) < MAX_WORKFLOW_BYTES)
+  for (const result of [
+    await saveWorkflow(project, large),
+    await saveWorkflow(project, large, { createOnly: true }),
+    await saveDraft(project, large, { forApproval: true }),
+    await saveDraft(project, large),
+  ]) {
+    assert.equal(result.ok, false)
+    assert.match(result.errors.join(), /2 MB/)
+  }
+  assert.equal((await loadRunnableWorkflows(project)).workflows.length, 1)
+  assert.equal((await loadDraft(project, original.id)).workflow.description, original.description)
+})
+
+test('whitespace model fields invalidate both drafts and runnable files', async t => {
+  const project = await makeTempProject(t)
+  for (const field of ['model', 'provider']) {
+    const graph = workflow()
+    graph.nodes[0][field] = '  \t'
+    assert.equal((await saveWorkflow(project, graph)).ok, false)
+    assert.equal((await saveDraft(project, graph)).ok, false)
+  }
 })

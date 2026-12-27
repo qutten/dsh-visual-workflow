@@ -523,3 +523,65 @@ test('a worker connected to both the captain and a leader runs only once under i
   assert.equal(execution.status, 'success')
   assert.deepEqual(execution.branches.map(branch => branch.id), ['lead'])
 })
+
+test('only the live workflow leader can delegate one level and receive the activation', async t => {
+  const project = await makeProject(t)
+  const { ctx } = makeFakeRuntime({ project, behaviors: {} })
+  const main = makeAgent(project)
+  const graph = makeWorkflow(hierarchicalWorkflow().nodes.slice(0, 2), [{ source: 'cap', target: 'leadA' }])
+  const listeners = new Set()
+  ctx.on = (event, listener) => {
+    assert.equal(event, 'agent/created')
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  ctx.subagents.resolveMaxDepth = () => 1
+  let tool, guidance, leader, temporary, receipt
+  const active = new Set()
+  function register(entry) {
+    active.add(entry)
+    return () => active.delete(entry)
+  }
+  const signal = new AbortController().signal
+  const args = { description: '资料员', prompt: '核对资料' }
+  ctx.subagents.startActivation = async spec => {
+    if (spec.parent !== main) {
+      temporary = spec
+      return { name: 'worker' }
+    }
+    leader = {
+      id: spec.childId,
+      session: { header: { delegationDepth: 1, origin: 'subagent' } },
+      ctx: {
+        tools: {
+          getRegistration: name => name === 'wait_agent' ? {} : {
+            name, parameters: { properties: { description: {}, prompt: {} } },
+          },
+          register(entry) { tool = entry; return register(entry) },
+        },
+        systemPrompt: {
+          getContextOrder: () => 1,
+          context(entry) { guidance = entry; return register(entry) },
+        },
+      },
+    }
+    for (const listener of listeners) {
+      listener({ agent: { id: 'other' } })
+      assert.equal(active.size, 0)
+      listener({ agent: leader })
+    }
+    await assert.rejects(tool.execute(args, { agent: main, signal }))
+    receipt = await tool.execute(args, { agent: leader, signal })
+    return { result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }) }
+  }
+  await runWorkflow(ctx, main, graph, { project, signal, taskText: '核对' })
+  assert.deepEqual(receipt, { kind: 'activation', name: 'worker' })
+  assert.equal(guidance.name, 'tool:subagent:depth')
+  assert.equal(temporary.parent, leader)
+  assert.equal(temporary.delivery, 'parent')
+  assert.equal(temporary.maxDepth, 2)
+  assert.equal(temporary.provider, 'spawn')
+  assert.equal(active.size, 0)
+  assert.equal(listeners.size, 0)
+  await assert.rejects(tool.execute(args, { agent: leader, signal }))
+})

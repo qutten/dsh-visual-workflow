@@ -122,6 +122,24 @@ test('generateWorkflowDraft retries after an invalid graph and uses the current 
   assert.match(calls[1].messages[0].content[0].text, /只能有一个队长/)
 })
 
+test('catalog failures never send the conversation to an alternative model', async () => {
+  const calls = []
+  const llm = makeLlm([JSON.stringify(VALID_WORKFLOW)], calls)
+  llm.listProviders = () => [{ id: 'current' }, { id: 'mock' }]
+  llm.listModels = async provider => {
+    if (provider === 'current') throw new Error('Catalog unavailable')
+    return [{ id: 'mock-a' }]
+  }
+  const ctx = { get: key => key === 'llm' ? llm : undefined }
+  const agent = makeAgent(process.cwd())
+  agent.model.current = () => ({ provider: 'current', model: 'selected' })
+  await assert.rejects(generateWorkflowDraft(ctx, agent, {
+    project: agent.session.header.cwd,
+    taskText: '当前任务',
+  }), /当前对话模型不可用/)
+  assert.equal(calls.length, 0)
+})
+
 test('prepareGeneratedWorkflow rejects models and thinking levels that are not in the catalog', () => {
   const catalog = {
     providers: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-a', name: 'Mock A', reasoningEfforts: [{ id: 'high' }] }] }],
@@ -164,4 +182,15 @@ test('generateWorkflowDraft retries with the model validation error when the mod
   assert.equal(result.attempts, 2)
   assert.equal(calls.length, 2)
   assert.match(calls[1].messages[0].content[0].text, /不可用的模型：mock\/mock-missing/)
+})
+
+test('automatic authoring retries captain-only output with both missing roles', async () => {
+  const calls = []
+  const solo = { ...VALID_WORKFLOW, nodes: VALID_WORKFLOW.nodes.slice(0, 1), edges: [] }
+  const llm = makeLlm([JSON.stringify(solo), JSON.stringify(VALID_WORKFLOW)], calls)
+  const result = await generateWorkflowDraft({ get: () => llm }, makeAgent('C:/project'), {
+    project: 'C:/project', taskText: '调研',
+  })
+  assert.equal(result.attempts, 2)
+  assert.match(calls[1].messages[0].content[0].text, /至少需要一名领队.*至少需要一名普通 Agent/s)
 })

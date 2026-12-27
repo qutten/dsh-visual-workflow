@@ -1,6 +1,7 @@
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 
 export const WORKFLOW_VERSION = 1
 export const WORKFLOW_DIR_PARTS = ['.dsh', 'workflows']
@@ -45,6 +46,13 @@ export function draftsDir(projectPath) {
 export function safeFileBase(id) {
   const base = String(id ?? '').replace(SAFE_ID_RE, '_').replace(/^\.+/, '').slice(0, 80)
   return base || 'workflow'
+}
+
+function workflowFileName(id) {
+  const base = safeFileBase(id)
+  if (base === id) return `${base}.json`
+  const digest = createHash('sha256').update(id, 'utf16le').digest('hex')
+  return `wf-${digest}.json`
 }
 
 function normalizeNode(raw, index, errors) {
@@ -213,8 +221,8 @@ export function validateWorkflow(workflow, preErrors = [], options = {}) {
     if (node.id && !nodeById.has(node.id)) nodeById.set(node.id, node)
     if (!node.name.trim()) errors.push(`节点「${label}」缺少名称`)
     if (!node.instruction.trim()) errors.push(`节点「${label}」缺少指令`)
-    if (!node.provider) errors.push(`节点「${label}」缺少模型供应商`)
-    if (!node.model) errors.push(`节点「${label}」缺少模型`)
+    if (!node.provider?.trim()) errors.push(`节点「${label}」缺少模型供应商`)
+    if (!node.model?.trim()) errors.push(`节点「${label}」缺少模型`)
     if (!WORKFLOW_ROLES.includes(node.role)) errors.push(`节点「${label}」缺少有效角色`)
     if (node.role === 'captain') captainCount += 1
   }
@@ -394,26 +402,45 @@ export async function listWorkflows(projectPath) {
   return { ok: true, project, dir, workflows }
 }
 
-async function atomicWrite(filePath, content) {
+async function writeDocument(filePath, workflow, { createOnly = false, signal } = {}) {
+  signal?.throwIfAborted()
+  const content = serializeWorkflow(workflow)
+  if (Buffer.byteLength(content, 'utf8') > MAX_WORKFLOW_BYTES) {
+    return { ok: false, errors: ['工作流文件超过 2 MB 限制'] }
+  }
   const temporary = `${filePath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`
   try {
     await fs.writeFile(temporary, content, 'utf8')
+    signal?.throwIfAborted()
+    if (createOnly) {
+      // Publish a complete file only if the name is still free.
+      try {
+        await fs.link(temporary, filePath)
+      } catch (error) {
+        // Some removable and network volumes do not support hard links.
+        if (!['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(error.code)) throw error
+        signal?.throwIfAborted()
+        await fs.copyFile(temporary, filePath, constants.COPYFILE_EXCL)
+      }
+      return { ok: true }
+    }
     try {
       await fs.rename(temporary, filePath)
     } catch (error) {
-      if (error && (error.code === 'EEXIST' || error.code === 'EPERM' || error.code === 'EACCES')) {
-        await fs.rm(filePath, { force: true })
-        await fs.rename(temporary, filePath)
-      } else {
-        throw error
-      }
+      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error
+      // Windows may briefly lock a file. Keep the previous version until rename succeeds.
+      await delay(40)
+      signal?.throwIfAborted()
+      await fs.rename(temporary, filePath)
     }
+    return { ok: true }
   } finally {
     await fs.rm(temporary, { force: true }).catch(() => {})
   }
 }
 
-export async function saveWorkflow(projectPath, input) {
+export async function saveWorkflow(projectPath, input, { createOnly = false, signal } = {}) {
+  signal?.throwIfAborted()
   const project = path.resolve(projectPath)
   let projectStat
   try {
@@ -440,13 +467,33 @@ export async function saveWorkflow(projectPath, input) {
   if (!workflow.createdAt) workflow.createdAt = now
   workflow.updatedAt = now
   const dir = workflowsDir(project)
-  const fileName = requestedFileName ?? `${safeFileBase(workflow.id)}.json`
+  signal?.throwIfAborted()
+  await fs.mkdir(dir, { recursive: true })
+  const existing = await listWorkflows(project)
+  signal?.throwIfAborted()
+  const legacy = `${safeFileBase(workflow.id)}.json`
+  const ownsLegacy = existing.workflows.some(item => item.id === workflow.id && item.fileName === legacy)
+  const fileName = requestedFileName ?? (ownsLegacy ? legacy : workflowFileName(workflow.id))
   const target = path.resolve(dir, fileName)
   const dirWithSeparator = `${path.resolve(dir)}${path.sep}`
   if (!target.startsWith(dirWithSeparator)) return { ok: false, errors: ['工作流路径越界'] }
 
-  await fs.mkdir(dir, { recursive: true })
-  const existing = await listWorkflows(project)
+  if (createOnly) {
+    const ids = new Set(existing.workflows.map(item => item.id))
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) workflow.id = `wf-${randomUUID().slice(0, 8)}`
+      if (ids.has(workflow.id)) continue
+      const newFile = workflowFileName(workflow.id)
+      try {
+        const result = await writeDocument(path.join(dir, newFile), workflow, { createOnly: true, signal })
+        if (!result.ok) return result
+        return { ok: true, workflow, fileName: newFile }
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+      }
+    }
+    return { ok: false, errors: ['无法为自动创建的 workflow 分配唯一文件名'] }
+  }
   for (const other of existing.workflows) {
     if (other.fileName !== fileName && other.id === workflow.id) {
       return { ok: false, errors: [`工作流 ID 与现有文件 ${other.fileName} 冲突`] }
@@ -454,7 +501,7 @@ export async function saveWorkflow(projectPath, input) {
   }
   try {
     const current = JSON.parse(await fs.readFile(target, 'utf8'))
-    if (isObject(current) && typeof current.id === 'string' && current.id && current.id !== workflow.id) {
+    if (normalizeWorkflow(current, { fileName }).workflow.id !== workflow.id) {
       return { ok: false, errors: ['目标文件名已被另一个工作流占用'] }
     }
   } catch (error) {
@@ -466,7 +513,8 @@ export async function saveWorkflow(projectPath, input) {
     }
   }
 
-  await atomicWrite(target, serializeWorkflow(workflow))
+  const result = await writeDocument(target, workflow, { signal })
+  if (!result.ok) return result
   return { ok: true, workflow, fileName }
 }
 
@@ -498,8 +546,17 @@ export async function deleteWorkflow(projectPath, input) {
   }
 }
 
-async function draftPath(project, id) {
-  const dir = draftsDir(project)
+function draftBase(id) {
+  const digest = createHash('sha256').update(id, 'utf16le').digest('hex')
+  return `visual-workflow-draft-${digest}`
+}
+
+function approvalPath(dir, id, revision) {
+  if (!/^\d+-[a-f0-9]+$/.test(revision)) throw new Error('草稿版本无效')
+  return path.join(dir, `${draftBase(id)}-${revision}.json`)
+}
+
+async function editableDraftPath(dir, id) {
   const legacy = path.join(dir, `${safeFileBase(id)}.json`)
   // Old filenames were lossy. Only reuse a legacy file owned by this ID.
   try {
@@ -508,12 +565,37 @@ async function draftPath(project, id) {
   } catch (error) {
     if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error
   }
-  const digest = createHash('sha256').update(id, 'utf16le').digest('hex')
-  // The prefix keeps new filenames outside the legacy 80-character namespace.
-  return path.join(dir, `visual-workflow-draft-${digest}.json`)
+  return path.join(dir, `${draftBase(id)}.json`)
 }
 
-async function saveDraftDocument(projectPath, input) {
+// Keep ID-only reads compatible while each approval owns an immutable file.
+async function latestDraftPath(dir, id) {
+  const editable = await editableDraftPath(dir, id)
+  const prefix = `${draftBase(id)}-`
+  const candidates = [editable]
+  for (const name of await fs.readdir(dir)) {
+    if (name.startsWith(prefix) && /^\d+-[a-f0-9]+\.json$/.test(name.slice(prefix.length))) {
+      candidates.push(path.join(dir, name))
+    }
+  }
+  if (candidates.length === 1) return editable
+  let latest = editable
+  let latestTime = -1
+  for (const file of candidates) {
+    try {
+      const stat = await fs.stat(file)
+      if (stat.mtimeMs >= latestTime) {
+        latest = file
+        latestTime = stat.mtimeMs
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+  return latest
+}
+
+async function saveDraftDocument(projectPath, input, forApproval) {
   const project = path.resolve(projectPath)
   const normalized = normalizeWorkflow(input)
   const workflow = normalized.workflow
@@ -524,17 +606,21 @@ async function saveDraftDocument(projectPath, input) {
   workflow.updatedAt = now
   const dir = draftsDir(project)
   await fs.mkdir(dir, { recursive: true })
-  const target = await draftPath(project, workflow.id)
+  const revision = forApproval ? `${Date.now()}-${randomUUID().replaceAll('-', '')}` : undefined
+  const target = revision
+    ? approvalPath(dir, workflow.id, revision)
+    : await editableDraftPath(dir, workflow.id)
   if (!target.startsWith(`${path.resolve(dir)}${path.sep}`)) return { ok: false, errors: ['草稿路径越界'] }
-  await atomicWrite(target, serializeWorkflow(workflow))
-  return { ok: true, workflow, fileName: path.basename(target), draft: true }
+  const result = await writeDocument(target, workflow, { createOnly: forApproval })
+  if (!result.ok) return result
+  return { ok: true, workflow, fileName: path.basename(target), draft: true, revision }
 }
 
 /**
  * Captain edits are stored outside the runnable workflow directory until the
  * user explicitly approves using them.
  */
-export async function saveDraft(projectPath, input) {
+export async function saveDraft(projectPath, input, { forApproval = false } = {}) {
   const project = path.resolve(projectPath)
   try {
     const stat = await fs.stat(project)
@@ -542,13 +628,13 @@ export async function saveDraft(projectPath, input) {
   } catch {
     return { ok: false, errors: ['项目目录不存在'] }
   }
-  return saveDraftDocument(project, input)
+  return saveDraftDocument(project, input, forApproval)
 }
 
 export async function loadDraft(projectPath, id) {
   const project = path.resolve(projectPath)
   try {
-    const filePath = await draftPath(project, id)
+    const filePath = await latestDraftPath(draftsDir(project), id)
     const raw = JSON.parse(await fs.readFile(filePath, 'utf8'))
     const normalized = normalizeWorkflow(raw, { fileName: path.basename(filePath) })
     const validation = validateWorkflow(normalized.workflow, normalized.errors)
@@ -563,10 +649,11 @@ export async function loadDraft(projectPath, id) {
   }
 }
 
-export async function deleteDraft(projectPath, id) {
+export async function deleteDraft(projectPath, id, revision) {
   const project = path.resolve(projectPath)
   try {
-    const target = await draftPath(project, id)
+    const dir = draftsDir(project)
+    const target = revision ? approvalPath(dir, id, revision) : await latestDraftPath(dir, id)
     await fs.unlink(target)
     return { ok: true, deleted: path.basename(target) }
   } catch (error) {

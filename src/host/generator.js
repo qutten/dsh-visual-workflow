@@ -30,13 +30,12 @@ export function parseGeneratedJson(text) {
   }
 }
 
-function selectionForAgent(agent, defaultSelection, catalog) {
-  const current = agent?.model?.current?.()
-  const candidate = current && current.provider && current.model ? current : defaultSelection
+function selectionForAgent(agent, catalog) {
+  const candidate = agent?.model?.current?.()
   if (!candidate || !candidate.provider || !candidate.model) return null
   const provider = catalog?.providers?.find(item => item.id === candidate.provider)
   const model = provider?.models?.find(item => item.id === candidate.model)
-  if (!provider || !model) return defaultSelection || null
+  if (!provider || !model) return null
   let reasoningEffort = candidate.reasoningEffort || null
   if (reasoningEffort && !(model.reasoningEfforts ?? []).some(effort => effort.id === reasoningEffort)) {
     reasoningEffort = null
@@ -119,6 +118,8 @@ export function prepareGeneratedWorkflow(raw, { catalog, defaultSelection, taskT
   const normalized = normalizeWorkflow(source)
   const validation = validateWorkflow(normalized.workflow, normalized.errors, { requireAtLeastOneNode: true })
   const errors = [...validation.errors, ...unavailableModelErrors(source.nodes, catalog)]
+  if (!leaders.length) errors.push('自动生成的工作流至少需要一名领队')
+  if (!workers.length) errors.push('自动生成的工作流至少需要一名普通 Agent')
   if (errors.length > 0) return { ok: false, errors }
   return { ok: true, workflow: normalized.workflow }
 }
@@ -136,6 +137,7 @@ async function streamText(ctx, selection, prompt, signal) {
   let deltas = ''
   let finish = null
   for await (const chunk of ctx.llm.stream(options)) {
+    signal?.throwIfAborted()
     if (chunk?.type === 'block-end' && chunk.block?.type === 'text') {
       blocks.push(chunk.block.text)
     } else if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
@@ -158,19 +160,22 @@ async function streamText(ctx, selection, prompt, signal) {
  * errors before giving up.
  */
 export async function generateWorkflowDraft(ctx, agent, { project, taskText, signal }) {
+  signal?.throwIfAborted()
   const llm = typeof ctx.get === 'function' ? ctx.get('llm') : ctx.llm
   if (!llm || typeof llm.stream !== 'function') {
     throw new Error('当前环境没有可用的 LLM 服务，无法自动创建 workflow')
   }
   const catalog = await modelCatalogResponse(ctx, project)
-  const selection = selectionForAgent(agent, catalog.defaultSelection, catalog)
-  if (!selection) throw new Error('当前没有可用模型，无法自动创建 workflow')
+  signal?.throwIfAborted()
+  const selection = selectionForAgent(agent, catalog)
+  if (!selection) throw new Error('当前对话模型不可用或模型目录加载失败，请检查模型设置后重试。')
 
   const conversation = recentConversationText(agent)
   const projectName = path.basename(project)
   let previousOutput = ''
   let lastErrors = []
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    signal?.throwIfAborted()
     const prompt = buildWorkflowAuthoringPrompt({
       taskText,
       conversation,
@@ -181,6 +186,7 @@ export async function generateWorkflowDraft(ctx, agent, { project, taskText, sig
       validationErrors: attempt === 0 ? [] : lastErrors,
     })
     const output = await streamText({ llm }, selection, prompt, signal)
+    signal?.throwIfAborted()
     previousOutput = output
     let raw
     try {

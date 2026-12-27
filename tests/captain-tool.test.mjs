@@ -183,6 +183,26 @@ test('captain save keeps the draft and leaves the published workflow unchanged w
   assert.equal(draft.workflow.description, '未批准的草稿版本')
 })
 
+test('approving one session only removes its own revision of a shared workflow', async t => {
+  const project = await makeProject(t)
+  const first = makeRuntime(USE_REVISED_LABEL)
+  const second = makeRuntime(KEEP_DRAFT_LABEL)
+  const submit = (runtime, id) => executeWorkflowManage(runtime.ctx, {
+    action: 'save',
+    workflowJson: JSON.stringify(baseWorkflow({ name: id })),
+  }, { agent: makeAgent(project, { id }), signal: new AbortController().signal })
+  const approve = first.ctx.userQuestions.ask
+  first.ctx.userQuestions.ask = async request => {
+    const kept = await submit(second, 'B')
+    assert.equal(kept.draft, true)
+    return approve(request)
+  }
+  const result = await submit(first, 'A')
+  assert.equal(result.draft, false)
+  assert.equal((await listWorkflows(project)).workflows[0].name, 'A')
+  assert.equal((await loadDraft(project, 'wf-captain')).workflow.name, 'B')
+})
+
 test('captain tool rejects subagents, invalid drafts, and mismatched ids before asking', async (t) => {
   const project = await makeProject(t)
   assert.equal((await saveWorkflow(project, baseWorkflow())).ok, true)
